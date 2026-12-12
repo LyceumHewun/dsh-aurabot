@@ -1,0 +1,88 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { Script } from 'node:vm'
+
+const source = readFileSync(new URL('../client/client.js', import.meta.url), 'utf8')
+const component = new Script(source.slice(source.indexOf('    function UpdateNotes('), source.indexOf('    // 老用户升级后')) + '\nUpdateNotes')
+const release = { ok: true, newer: true, latest: '2.0.0-beta.30', current: '1.3.2', mirror: 'https://gh-proxy.com/', mirrorLabel: 'GH Proxy' }
+
+// 单独挂载概览的更新组件，模拟状态、effect 和原生 dialog，不需要 DSH 或浏览器。
+function mount({ get, post }) {
+  const state = [], effects = []
+  let index, pending, nodes, open = false
+  const dialog = { showModal() { open = true }, close() { open = false } }
+  const renderComponent = component.runInNewContext({
+    get, post, Fragment: 'fragment', Btn: 'button',
+    h(type, props, ...children) {
+      if (type === 'dialog') props.ref.current = dialog
+      const node = { type, props, children }
+      nodes.push(node)
+      return node
+    },
+    useRef: () => ({ current: null }),
+    useState(value) {
+      const i = index++
+      if (!(i in state)) state[i] = value
+      return [state[i], (next) => { state[i] = next }]
+    },
+    useEffect(fn, deps) {
+      const i = index++
+      const last = effects[i]
+      if (!last || last.key !== deps[0]) pending.push(() => {
+        last?.cleanup?.()
+        effects[i] = { key: deps[0], cleanup: fn() }
+      })
+    },
+  })
+  return {
+    async render() {
+      index = 0
+      pending = []
+      nodes = []
+      renderComponent({ st: { version: release.current }, toast() {} })
+      for (const run of pending) run()
+      await new Promise((resolve) => setImmediate(resolve))
+      return open
+    },
+    click: (label) => nodes.find((node) => node.type === 'button' && node.children.includes(label)).props.onClick(),
+    text: () => nodes.flatMap((n) => n.children.filter((child) => typeof child === 'string')).join(''),
+  }
+}
+
+test('每次进入概览提示大版本风险，取消不更新，立即更新仍需确认，确定才提交安装', async () => {
+  const calls = []
+  const io = {
+    get: async (url) => { assert.equal(url, '/update/check'); return release },
+    post: async (url, body) => { calls.push([url, { ...body }]); return { ok: true, message: '请重启 DSH' } },
+  }
+  for (let visit = 0; visit < 2; visit++) {
+    const panel = mount(io)
+    await panel.render()
+    assert.equal(await panel.render(), true)
+    assert.match(panel.text(), /大版本更新.*丢失部分数据.*人格.*记忆.*印象.*备份后迁移.*V1 仅修复必要的错误，不再新增功能/)
+    assert.match(panel.text(), /测试版/)
+    panel.click('取消')
+    assert.equal(await panel.render(), false)
+    assert.equal(await panel.render(), false)
+    assert.deepEqual(calls, [])
+    if (visit === 1) {
+      panel.click('立即更新')
+      assert.equal(await panel.render(), true)
+      assert.deepEqual(calls, [])
+      await panel.click('确定')
+      assert.equal(await panel.render(), false)
+      assert.match(panel.text(), /请重启 DSH/)
+      assert.deepEqual(calls, [['/update/apply', { confirm: true, version: release.latest, mirror: release.mirror }]])
+    }
+  }
+})
+
+test('镜像失败不弹窗，手动重新检测成功后才提示', async () => {
+  const panel = mount({ get: async (url) => url.endsWith('?force=1') ? release : { ok: false, message: '镜像不可用' } })
+  await panel.render()
+  assert.equal(await panel.render(), false)
+  assert.match(panel.text(), /镜像不可用/)
+  await panel.click('重新检测')
+  assert.equal(await panel.render(), true)
+})

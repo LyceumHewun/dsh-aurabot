@@ -373,6 +373,11 @@ body[data-ds-dark-theme] .ab-root,.ab-root.ab-dark{--ab-deep:#9cc4f5;--ab-sea:#6
 .ab-seg.off{opacity:.45}
 .ab-seg.off button{cursor:not-allowed}
 .ab-note{padding:10px 12px;border-radius:10px;background:var(--ab-foam);color:var(--ab-text);font-size:12.5px;border:1px solid var(--ab-foam-2)}
+.ab-upgrade{box-sizing:border-box;width:min(460px,calc(100vw - 32px));max-height:calc(100dvh - 40px);overflow:auto;margin:auto;padding:22px;border:1px solid var(--ab-line);border-radius:18px;background:var(--ab-card);color:var(--ab-text);box-shadow:0 18px 64px rgba(10,30,65,.2);font:inherit;line-height:1.7}
+.ab-upgrade::backdrop{background:rgba(10,24,45,.46)}
+.ab-upgrade h2{font-size:19px;line-height:1.4;margin:0 0 4px;color:inherit}
+.ab-upgrade p{margin:12px 0}
+.ab-upgrade .ab-flex{justify-content:flex-end;margin-top:18px;gap:10px;flex-wrap:wrap}
 .ab-note.warn{background:rgba(191,135,0,.08);border-color:rgba(191,135,0,.25)}
 .ab-note.err{background:rgba(207,34,46,.07);border-color:rgba(207,34,46,.25)}
 .ab-steps{counter-reset:s;display:flex;flex-direction:column;gap:10px}
@@ -1055,7 +1060,7 @@ body[data-ds-dark-theme] .ab-root,.ab-root.ab-dark{--ab-shadow:0 1px 2px rgba(0,
       overview: '首页 状态', manage: '管理功能 开关 启用 停用 可选功能', connect: 'qq 网关 snowluma onebot 登录 工作区', character: '人设 性格 设定 头像', access: '主人 白名单 权限 群管 改资料',
       group: '群聊 发言 白名单 仅模块 主动 窗口 插话 旁听 静默 合并 不回应 不理 屏蔽 黑名单 通用设置 继续回应 回复方式 权限与限制', model: 'ai 大模型 视觉 思考强度', voice: '语音 tts 说话 音色 edge 语音识别 听语音 转文字 asr 语音转文本', stickers: '表情 小黄脸 gif 商城表情',
       imagegen: '画图 图片', video: '视频 生视频 拍视频', diary: '空间 说说 日记', speakup: '搭话 主动 目的引擎 目的 素材 立目标 小闹钟 追问', autotelic: '自驱 自主 后台 账本 审计 做梦 立项', mood: '心情', memory: '记忆 星图 联想 翻一翻 向量 重排 人物 画像 小档案 群印象 梗概 时间轴 相处经验 说话方式', song: '唱歌 翻唱 rvc 点歌',
-      content: '内容平台 抖音 b站 bilibili 小黑盒 短视频 私信 刷视频', pet: '桌宠 宠物 悬浮窗 气泡 electron', local: '本地 接口 sd sovits', browser: '浏览器 侧边 侧边栏 ego 共享 独立窗口', security: '安全 防护 ssrf 内网 图片 下载', modules: '扩展 自己写 模板 安全模式', market: '模块 市场 插件 社区 下载 安装 桌宠 抖音 小黑盒 群管', logs: '日志 报错', about: '关于 关于我们 版本 许可 鸣谢 开源', backup: '备份 恢复 换电脑 迁移 导入 导出',
+      content: '内容平台 抖音 b站 bilibili 小黑盒 短视频 私信 刷视频', pet: '桌宠 宠物 悬浮窗 气泡 electron', local: '本地 接口 sd sovits', browser: '浏览器 侧边 侧边栏 ego 共享 独立窗口', security: '安全 防护 ssrf 内网 图片 下载 更新 镜像 github', modules: '扩展 自己写 模板 安全模式', market: '模块 市场 插件 社区 下载 安装 桌宠 抖音 小黑盒 群管', logs: '日志 报错', about: '关于 关于我们 版本 许可 鸣谢 开源', backup: '备份 恢复 换电脑 迁移 导入 导出',
     }
     const navIcon = (d) => h('svg', { viewBox: '0 0 24 24', 'aria-hidden': true }, h('path', { d }))
     // connections 是平台连接快照数组（平台/实例/连接阶段）；推不出 QQ 网关状态时返回 null、保留旧值不动。
@@ -1167,46 +1172,75 @@ body[data-ds-dark-theme] .ab-root,.ab-root.ab-dark{--ab-shadow:0 1px 2px rgba(0,
           h(Btn, { small: true, onClick: () => go('connect') }, '去连接页看看')))
     }
 
-    /** 更新提示：GitHub 上有新版本时给「跟当前系统/形态对应」的命令、链接和更新按钮；刚更新完显示一次这次更新了什么。 */
-    function UpdateNotes({ st, toast }) {
+    // 每次进入概览重新挂载。仅更新日志使用已读标记，取消升级不影响下一次提示。
+    function UpdateNotes({ st, toast, go }) {
       const [upd, setUpd] = useState(null)
       const [notes, setNotes] = useState(null)
       const [busy, setBusy] = useState(false)
       const [result, setResult] = useState(null)
+      const [prompt, setPrompt] = useState(false)
+      const dialog = useRef(null)
+      const check = async (force) => {
+        setUpd(null)
+        setResult(null)
+        const r = await get('/update/check' + (force ? '?force=1' : ''))
+        setUpd(r)
+        setPrompt(Boolean(r.ok && r.newer))
+      }
       useEffect(() => {
-        get('/update/check').then(setUpd).catch(() => {})
+        check(false)
         let seen = null
         try { seen = localStorage.getItem('aurabot.seenVersion') } catch (e) {}
         if (seen && seen !== st.version) get('/changelog').then((r) => r.notes && setNotes(r.notes))
-        // 第一次打开（新安装）不弹更新说明，直接记下当前版本
         else if (!seen) { try { localStorage.setItem('aurabot.seenVersion', st.version) } catch (e) {} }
       }, [st.version])
+      useEffect(() => {
+        const modal = dialog.current
+        if (!prompt || !modal) return
+        modal.showModal()
+        return () => modal.close()
+      }, [prompt])
       const dismiss = () => { try { localStorage.setItem('aurabot.seenVersion', st.version) } catch (e) {} setNotes(null) }
-      const copy = (text) => { try { navigator.clipboard.writeText(text); toast('复制好了', 'ok') } catch (e) { toast('复制失败，手动选中复制吧', 'err') } }
       const apply = async () => {
-        if (!upd || busy) return
-        if (!confirm('现在更新到 v' + upd.latest + '？更新完需要重启 DSH 才会生效，设置、人格、记忆都会保留。')) return
+        if (!prompt || !upd?.newer || busy) return
+        setPrompt(false)
         setBusy(true)
         setResult(null)
-        const r = await post('/update/apply')
+        const r = await post('/update/apply', { confirm: true, version: upd.latest, mirror: upd.mirror })
         setBusy(false)
         setResult(r)
-        toast(r.message || (r.ok ? '更新好了，重启 DSH 生效' : '更新没成功'), r.ok ? 'ok' : 'err')
+        toast(r.message || (r.ok ? '已安装 V2，请重启 DSH' : '更新失败'), r.ok ? 'ok' : 'err')
       }
-      const envText = upd && upd.platform ? (upd.platformLabel || upd.platform) + ' · ' + (upd.modeLabel || upd.mode) + '（profile: ' + upd.profile + '）' : ''
+      const retry = h(Btn, { small: true, onClick: () => check(true) }, '重新检测')
+      const version = upd?.latest && 'v' + upd.latest + (upd.latest.includes('-') ? '（测试版）' : '')
       return h(Fragment, null,
         notes ? h('div', { className: 'ab-note' },
           h('div', { className: 'ab-flex' }, h('b', null, '已更新到 v' + st.version), h('div', { className: 'ab-spacer' }), h(Btn, { small: true, kind: 'ghost', onClick: dismiss }, '知道了')),
           h('div', { style: { whiteSpace: 'pre-wrap', marginTop: 6 } }, notes)) : null,
-        upd && upd.newer ? h('div', { className: 'ab-note warn' },
-          h('div', null, h('b', null, '有新版本 v' + upd.latest), '（现在是 v' + upd.current + '）。', envText ? '当前环境：' + envText + '。' : '', upd.mirrorLabel ? '下载镜像：' + upd.mirrorLabel + '（下载失败会自动回退直连）。' : '', '更新后重启 DSH，设置、人格、记忆都会保留。'),
-          h('div', { className: 'ab-flex', style: { marginTop: 6 } },
-            h('code', { style: { flex: '1 1 240px', fontSize: 11.5, wordBreak: 'break-all' } }, upd.command),
-            h(Btn, { small: true, onClick: () => copy(upd.command) }, '复制'),
-            h(Btn, { small: true, kind: 'primary', disabled: busy, onClick: apply }, busy ? '更新中…' : '立即更新'),
-            h('a', { key: 'release', className: 'ab-btn sm', href: upd.tagUrl || upd.releaseUrl, target: '_blank', rel: 'noreferrer' }, '打开发布页')),
-          result ? h('div', { className: 'ab-small', style: { marginTop: 6, whiteSpace: 'pre-wrap', wordBreak: 'break-all', color: result.ok ? 'var(--dsw-alias-text-success, #2e7d32)' : 'var(--dsw-alias-text-danger, #c62828)' } },
-            result.message, result.output ? '\n' + String(result.output).slice(-1200) : '') : null) : null)
+        !upd ? h('div', { className: 'ab-small ab-muted', role: 'status' }, '正在通过 GitHub 镜像检测 V2 更新…')
+          : !upd.ok ? h('div', { className: 'ab-note warn ab-flex' }, upd.message, retry, h(Btn, { small: true, onClick: () => go('security') }, '设置镜像'))
+          : result?.ok ? h('div', { className: 'ab-note', role: 'status' }, result.message)
+          : upd.newer ? h('div', { className: 'ab-note warn' },
+            h('div', { className: 'ab-flex' },
+              h('b', null, '发现 AuraBot ' + version), h('span', null, 'GitHub 镜像 · ' + upd.mirrorLabel),
+              h('div', { className: 'ab-spacer' }),
+              busy ? h('span', { role: 'status' }, '正在下载并安装 V2，请稍候…') : h(Fragment, null,
+                result ? retry : null,
+                h(Btn, { small: true, kind: 'primary', onClick: () => setPrompt(true) }, '立即更新'),
+                h('a', { className: 'ab-btn sm', href: upd.tagUrl, target: '_blank', rel: 'noreferrer' }, '查看发布说明'))),
+            result ? h('div', { role: 'alert', style: { marginTop: 8, whiteSpace: 'pre-wrap', wordBreak: 'break-all' } },
+              result.message, result.output ? '\n' + String(result.output).slice(-1200) : '') : null) : null,
+        prompt && upd ? h('dialog', { className: 'ab-upgrade', ref: dialog, 'aria-labelledby': 'ab-upgrade-title', 'aria-describedby': 'ab-upgrade-risk', onCancel: () => setPrompt(false) },
+          h('h2', { id: 'ab-upgrade-title' }, '升级到 AuraBot V2？'),
+          h('div', { className: 'ab-muted' }, 'v' + upd.current + ' → ' + version),
+          h('p', { className: 'ab-note warn', id: 'ab-upgrade-risk' },
+            h('strong', null, '这是大版本更新，迁移时会丢失部分数据。'),
+            '建议先备份 V1 数据。V2 会尽量保留机器人的人格、长期记忆、人物和群印象，短期状态、日记等不会导入。'),
+          h('p', null, '点击「确定」将通过 ' + upd.mirrorLabel + ' 镜像下载并安装 V2。重启 DSH 后，请在迁移向导中选择「备份后迁移」，核对人格和目标 QQ 机器人。'),
+          h('p', null, '点击「取消」将继续使用 V1。V1 仅修复必要的错误，不再新增功能。'),
+          h('div', { className: 'ab-flex' },
+            h(Btn, { onClick: () => setPrompt(false) }, '取消'),
+            h(Btn, { kind: 'primary', onClick: apply }, '确定'))) : null)
     }
 
     // 老用户升级后：根目录里攒下的记忆和会话还没认领给哪个人格。认领前所有人格照旧共用这一份
@@ -1335,7 +1369,7 @@ body[data-ds-dark-theme] .ab-root,.ab-root.ab-dark{--ab-shadow:0 1px 2px rgba(0,
       const conn = st.onebot.state === 'connected'
       const quick = (p, body) => async () => { const r = await post(p, body); toast(r.message || (r.ok ? '好了' : '没成功')) }
       return h('div', { className: 'ab-grid' },
-        h(UpdateNotes, { st, toast }),
+        h(UpdateNotes, { st, toast, go }),
         h(ClaimBanner, { st, toast }),
         !cfg.enabled ? h('div', { className: 'ab-note warn' }, '总开关是关着的：大肥鱼现在不会收也不会发任何 QQ 消息。准备好了就在右上角打开。') : null,
         cfg.enabled && cfg.debug ? h('div', { className: 'ab-note warn' },
@@ -9804,48 +9838,38 @@ body[data-ds-dark-theme] .ab-root,.ab-root.ab-dark{--ab-shadow:0 1px 2px rgba(0,
       )
     }
 
-    /** 更新下载镜像：默认直连 GitHub；国内可选 gh-proxy / ghfast，也能填自己的前缀（空 = 直连）。 */
     function UpdateMirrorRow({ draft, setDraft }) {
-      const [presets, setPresets] = useState([])
-      const [customMode, setCustomMode] = useState(false)
-      useEffect(() => { get('/update/mirror').then((r) => { if (r && r.ok && Array.isArray(r.presets) && r.presets.length) setPresets(r.presets) }).catch(() => {}) }, [])
-      // 后端拿不到预设时用内置的同名兜底，输入框仍然能填自定义前缀
-      const list = presets.length ? presets : [
-        { id: 'gh-proxy', label: 'gh-proxy.com', prefix: 'https://gh-proxy.com/' },
-        { id: 'ghfast', label: 'ghfast.top', prefix: 'https://ghfast.top/' },
-      ]
-      const raw = String((draft.update && draft.update.mirror) || '').trim()
-      const clean = raw.replace(/\/+$/, '')
-      const matched = list.find((p) => p.prefix.replace(/\/+$/, '') === clean || p.id === clean || p.label === clean)
-      const mode = matched ? matched.id : customMode || clean ? 'custom' : 'direct'
-      const pick = (id) => {
-        if (id === 'direct') { setCustomMode(false); return setDraft(setPath(draft, 'update.mirror', '')) }
-        if (id === 'custom') { setCustomMode(true); return setDraft(setPath(draft, 'update.mirror', matched ? '' : raw)) }
-        setCustomMode(false)
-        const p = list.find((x) => x.id === id)
-        setDraft(setPath(draft, 'update.mirror', p ? p.prefix : ''))
-      }
-      const bad = mode === 'custom' && raw && !/^https?:\/\/[^\s]+$/i.test(raw)
+      const [info, setInfo] = useState(null)
+      useEffect(() => { get('/update/mirror').then(setInfo) }, [])
+      if (!info?.presets) return h('div', { className: 'ab-muted' }, info?.message || '正在读取镜像线路…')
+      const { presets } = info
+      const update = draft.update || {}
+      const raw = (update.mirror || '').trim()
+      const prefix = raw === info.mirror ? info.resolved : raw
+      const single = presets.find((p) => p.prefix === prefix)
+      const selected = single ? [single.id] : raw ? [] : update.proxies?.length ? update.proxies : presets.map((p) => p.id)
+      const save = (mirror, proxies) => setDraft(setPath(draft, 'update', { ...update, mirror, proxies }))
+      const toggle = (id, on) => save('', on ? [...selected, id] : selected.filter((v) => v !== id))
       return h(Fragment, null,
-        h(Row, { label: '下载镜像', hint: '默认直连 GitHub。国内连不上时可选 gh-proxy.com / ghfast.top，或填自己的镜像前缀；下载失败会自动回退直连' },
-          h('div', { className: 'ab-flex', style: { gap: 8, flexWrap: 'wrap', width: '100%' } },
-            h('select', { className: 'ab-select', 'aria-label': '更新下载镜像', value: mode, onChange: (e) => pick(e.target.value) },
-              h('option', { value: 'direct' }, '直连 GitHub（默认）'),
-              list.map((p) => h('option', { key: p.id, value: p.id }, p.label)),
-              h('option', { value: 'custom' }, '自定义镜像')),
-            mode === 'custom' ? h('input', { className: 'ab-input', style: { flex: '1 1 300px' }, value: raw, placeholder: 'https://gh-proxy.com/', onChange: (e) => { setCustomMode(true); setDraft(setPath(draft, 'update.mirror', e.target.value)) } }) : null)),
-        bad ? h('div', { className: 'ab-note warn', style: { marginTop: 6 } }, '地址要以 http(s):// 开头；格式不对时更新会按直连处理。') : null)
+        h(Row, { label: '镜像线路', hint: '可多选。并行检测，使用首个能读取版本和安装包的镜像。' },
+          h('div', { className: 'ab-flex', style: { gap: 10, flexWrap: 'wrap' } },
+            presets.map((p) => h('label', { key: p.id, title: p.prefix },
+              h('input', { type: 'checkbox', checked: selected.includes(p.id),
+                disabled: selected.length === 1 && selected[0] === p.id,
+                onChange: (e) => toggle(p.id, e.target.checked) }), ' ' + p.label)),
+            h(Btn, { small: true, onClick: () => save('', []) }, '恢复默认'))),
+        h(Row, { label: '自定义镜像', hint: '仅填写可信的 HTTPS 前缀。填写后只使用此镜像，清空后恢复预设线路。' },
+          h('input', { className: 'ab-input', 'aria-label': '自定义 GitHub 镜像', value: single ? '' : update.mirror || '', placeholder: 'https://mirror.example.com/', onChange: (e) => save(e.target.value, []) })),
+        raw && !single && !/^https:\/\/[\w.-]+(?::\d+)?(?:\/[\w.-]+)*\/?$/i.test(raw)
+          ? h('div', { className: 'ab-note warn' }, '镜像地址无效，请使用 HTTPS 前缀或恢复默认。') : null)
     }
 
     /** 安全防护：SSRF 这类内置防护的强度。 */
     function Security({ st, draft, setDraft }) {
       const f = useField(draft, setDraft)
       const mode = (draft.security && draft.security.ssrfMode) || 'strict'
-      const picked = draft.update && draft.update.unstable
-      const unstable = typeof picked === 'boolean' ? picked : String(st.version).includes('-')
       return h('div', { className: 'ab-grid' },
-        h(Card, { title: '更新推送', desc: '插件有新版本时，面板会提示并给出更新命令。' },
-          h(Row, { label: '订阅不稳定版本', hint: '打开后也会收到 beta 和 rc 测试版，能早点用上新功能，但可能有问题；关掉只收正式版' }, h(Switch, { on: unstable, onChange: (v) => setDraft(setPath(draft, 'update.unstable', v)) })),
+        h(Card, { title: 'GitHub 更新镜像', desc: '概览会提示 V2 大版本更新（含测试版）。检测和安装均使用所选镜像，失败时不会回退直连。' },
           h(UpdateMirrorRow, { draft, setDraft })),
         h(Card, { title: '危险命令确认', right: f.sw('security.dangerConfirm'), desc: '打开后，ta在私聊里要执行终端危险命令（删根目录、格式化、关机、下载后直接执行等）之前，会先发 QQ 私聊问你；你回复「确认」才执行，回复「取消」或 60 秒没回就拦下。默认开；只拦真正致命的命令，普通删除/构建/改文件不受影响。' }),
         h(Card, { title: 'SSRF 防护', desc: '限制 ta 下载图片、语音时能访问哪些地址 —— 防止有人用一条链接诱导 ta 去访问你电脑或内网里的服务（路由器管理页、云服务器的 169.254.169.254、本机端口之类）。' },
