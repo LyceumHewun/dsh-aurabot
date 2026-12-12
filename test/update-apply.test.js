@@ -1,77 +1,64 @@
-// 更新执行器：镜像失败必须按顺序回退直连；第一条成功就停；本地 link 安装保护不能误伤。
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { linkInstallOf, runUpdateAttempts, updateAttempts } from '../src/core/update.js'
+import { createUpdateApplier, installV2, linkInstallOf, selectedMirrors, updatePlan } from '../src/core/update.js'
 
-const plan = { command: 'dsh plugin --profile desktop add mirror-url', directCommand: 'dsh plugin --profile desktop add github:a/b#v1.2.0', mirror: 'https://gh-proxy.com/', mirrorLabel: 'gh-proxy.com' }
-const attempts = () => updateAttempts({ repo: 'a/b', channel: 'main', ref: 'v1.2.0', profile: 'desktop', mirror: 'gh-proxy' })
+const pkg = { name: 'dsh-aurabot-qq', version: '1.3.2' }
+const plan = { ok: true, newer: true, ...updatePlan({ latest: '2.0.0-beta.30', mirror: selectedMirrors({ mirror: 'ghfast' })[0] }) }
+const body = { confirm: true, version: plan.latest, mirror: plan.mirror }
 
-test('镜像失败后按顺序回退直连：第一次失败才执行第二条，并标记 fallback', async () => {
-  const calls = []
-  const r = await runUpdateAttempts({
-    attempts: attempts(),
-    plan,
-    runAttempt: async (attempt) => {
-      calls.push(attempt.kind)
-      return attempt.kind === 'mirror'
-        ? { ok: false, message: '镜像超时', output: 'mirror failed' }
-        : { ok: true, message: '更新命令跑完了，重启 DSH 生效', output: 'direct ok' }
+test('只安装明确确认且二次检查一致的版本和镜像，拒绝并发及重复安装', async () => {
+  let installs = 0
+  const apply = createUpdateApplier({
+    check: async ({ force, confirmedMirror }) => {
+      assert.equal(force, true)
+      assert.equal(confirmedMirror, body.mirror)
+      return plan
     },
+    install: async (actual) => { installs++; assert.equal(actual, plan); return { ok: true } },
   })
-  assert.deepEqual(calls, ['mirror', 'direct'], '必须先镜像、失败后直连，且只各执行一次')
-  assert.equal(r.ok, true)
-  assert.equal(r.usedMirror, false)
-  assert.equal(r.fallback, true)
-  assert.match(r.message, /镜像下载失败，已自动回退直连/)
-  assert.match(r.message, /重启 DSH 生效/)
-  assert.match(r.output, /direct ok/)
+  assert.equal((await apply({})).ok, false)
+  assert.equal((await apply({ ...body, confirm: false })).ok, false)
+  assert.equal((await apply({ ...body, version: '2.0.0' })).ok, false)
+  assert.equal(installs, 0)
+  const first = apply({ ...body, installUrl: 'https://untrusted.test/x.tgz' })
+  assert.equal((await apply(body)).ok, false)
+  assert.match((await first).message, /重启 DSH.*备份后迁移/)
+  assert.equal((await apply(body)).ok, true)
+  assert.equal(installs, 1)
 })
 
-test('第一条镜像成功就不再执行直连', async () => {
+test('DSH 管理器按镜像 URL 和期望包名、版本安装，失败时不尝试直连', async () => {
   const calls = []
-  const r = await runUpdateAttempts({
-    attempts: attempts(),
-    plan,
-    runAttempt: async (attempt) => {
-      calls.push(attempt.kind)
-      return { ok: true, message: '更新命令跑完了，重启 DSH 生效' }
-    },
+  const manager = {
+    listBundles: async () => [{ ...pkg, installed: true, availability: 'profile' }],
+    installBundle: async (...args) => { calls.push(args); return { application: calls.length === 1 ? 'failed' : 'restart-required' } },
+  }
+  const apply = createUpdateApplier({
+    check: async () => plan,
+    install: (plan) => installV2({ pkg, manager, plan }),
   })
-  assert.deepEqual(calls, ['mirror'], '镜像成功时不能多跑一次直连')
-  assert.equal(r.ok, true)
-  assert.equal(r.usedMirror, true)
-  assert.equal(r.fallback, false)
-  assert.match(r.message, /本次走镜像 gh-proxy\.com/)
+  assert.equal((await apply(body)).ok, false)
+  assert.deepEqual(calls, [[plan.installUrl, { enabled: true, expected: { name: pkg.name, version: body.version } }]])
+  assert.equal((await apply(body)).ok, true)
+  assert.equal(calls.length, 2)
 })
 
-test('两条都失败：返回失败并保留两段输出，方便排查镜像和直连', async () => {
-  const calls = []
-  const r = await runUpdateAttempts({
-    attempts: attempts(),
-    plan,
-    runAttempt: async (attempt) => {
-      calls.push(attempt.kind)
-      return { ok: false, message: attempt.kind + ' 挂了', output: attempt.kind + ' output' }
-    },
-  })
-  assert.deepEqual(calls, ['mirror', 'direct'])
-  assert.equal(r.ok, false)
-  assert.match(r.message, /镜像和直连都没成功/)
-  assert.match(r.output, /\[镜像\] mirror output/)
-  assert.match(r.output, /\[直连\] direct output/)
-})
-
-test('没有镜像时只有一条直连，不会凭空多执行一次', async () => {
-  const calls = []
-  const directOnly = updateAttempts({ repo: 'a/b', channel: 'main', ref: 'v1.2.0', profile: 'desktop' })
-  assert.equal(directOnly.length, 1)
-  const r = await runUpdateAttempts({ attempts: directOnly, plan: { command: 'direct' }, runAttempt: async (attempt) => { calls.push(attempt.kind); return { ok: true, message: 'ok' } } })
-  assert.deepEqual(calls, ['direct'])
-  assert.equal(r.ok, true)
-  assert.equal(r.usedMirror, false)
+test('HMR 走当前宿主 CLI，失败不切换直连，必须核对安装结果', async (t) => {
+  const profileDir = mkdtempSync(join(tmpdir(), 'aurabot-cli-'))
+  t.after(() => rmSync(profileDir, { recursive: true, force: true }))
+  const dir = join(profileDir, 'node_modules', pkg.name)
+  mkdirSync(dir, { recursive: true })
+  const runCli = async (args) => { assert.deepEqual(args, plan.args); return { ok: true } }
+  const install = () => installV2({ pkg, hmr: true, profileDir, plan, runCli })
+  writeFileSync(join(dir, 'package.json'), JSON.stringify(pkg))
+  assert.equal((await install()).ok, false)
+  writeFileSync(join(dir, 'package.json'), JSON.stringify({ ...pkg, version: plan.latest }))
+  assert.equal((await install()).ok, true)
+  writeFileSync(join(profileDir, 'package.json'), JSON.stringify({ dependencies: { [pkg.name]: 'link:dev' } }))
+  assert.equal((await install()).ok, false)
 })
 
 test('本地 link: 安装保护：读 profile package.json，只认 link: 依赖', () => {
