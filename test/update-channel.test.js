@@ -89,3 +89,17 @@ test('并发合并，缓存按镜像选择隔离，支持强制重试，确认�
   assert.equal((await check({ confirmedMirror: 'https://elsewhere.test/' })).ok, false)
   assert.equal(calls, 6)
 })
+
+test('多个镜像清单有缓存差异时只安装最高版本', async () => {
+  const check = createUpdateChecker({
+    pkg, settings: () => ({ proxies: ['ghfast', 'ghproxy'] }),
+    fetchImpl: async (url) => {
+      if (url.includes('gh-proxy.com')) return Response.json({ ...pkg, version: '2.0.0-beta.29' })
+      return valid(url)
+    },
+  })
+  const result = await check()
+  assert.equal(result.latest, latest)
+  assert.equal(result.mirror, 'https://ghfast.top/')
+  assert.equal((await check({ confirmedMirror: 'https://gh-proxy.com/' })).ok, false)
+})

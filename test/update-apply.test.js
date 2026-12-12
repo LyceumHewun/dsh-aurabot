@@ -3,7 +3,8 @@ import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createUpdateApplier, installV2, reloadAuraBot, linkInstallOf, selectedMirrors, updatePlan, updateReporter } from '../src/core/update.js'
+import { gzipSync } from 'node:zlib'
+import { createUpdateApplier, downloadV2, installV2, reloadAuraBot, linkInstallOf, selectedMirrors, updatePlan, updateReporter } from '../src/core/update.js'
 
 const pkg = { name: 'dsh-aurabot-qq', version: '1.3.2' }
 const plan = { ok: true, newer: true, ...updatePlan({ latest: '2.0.0-beta.30', mirror: selectedMirrors({ mirror: 'ghfast' })[0] }) }
@@ -44,7 +45,7 @@ test('使用已确认的镜像，严格跳过构建脚本；安装失败可重�
   }
   const apply = createUpdateApplier({
     check: async () => plan,
-    install: (plan, report) => installV2({ pkg, manager, plan, report, runCli }),
+    install: (plan, report) => installV2({ pkg, manager, plan, report, runCli, prepare: async () => plan.installUrl }),
   })
   assert.equal((await apply(body)).ok, false)
   assert.equal(apply.progress().phase, 'failed')
@@ -61,7 +62,7 @@ test('CLI 成功后核对版本与运行文件，保护 link 安装', async (t) 
   mkdirSync(join(dir, 'lib/packages/app'), { recursive: true })
   mkdirSync(join(dir, 'dist'), { recursive: true })
   const runCli = async (args) => { assert.deepEqual(args, [...plan.args, '--reporter=ndjson']); return { ok: true } }
-  const install = () => installV2({ pkg, profileDir, plan, runCli })
+  const install = () => installV2({ pkg, profileDir, plan, runCli, prepare: async () => plan.installUrl })
   writeFileSync(join(dir, 'package.json'), JSON.stringify(pkg))
   assert.equal((await install()).ok, false)
   writeFileSync(join(dir, 'package.json'), JSON.stringify({ ...pkg, version: plan.latest }))
@@ -165,4 +166,34 @@ test('热重载不支持、要求重启或出错时提示手动生效，保留�
     assert.equal(result.restartRequired, true)
     assert.match(result.message, /重启 DSH.*备份后迁移/)
   }
+})
+
+test('镜像传输中断与依赖安装断网只重试各自子步，已下载的包复用', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'aurabot-retry-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  let downloads = 0, installs = 0
+  const retries = []
+  const result = await installV2({
+    pkg, plan, wait: async () => {},
+    report: (p) => { if (p.retry) retries.push(p.retry) },
+    prepare: (p, _, report) => downloadV2(p, dir, report, async (url) => {
+      assert.equal(url, plan.installUrl)
+      return new Response(++downloads === 1 ? 'partial' : gzipSync('package'))
+    }),
+    runCli: async (args) => {
+      assert.ok(args[4].endsWith('aurabot-' + plan.latest + '.tgz'))
+      return ++installs === 1 ? { ok: false, output: 'ECONNRESET' } : { ok: true }
+    },
+  })
+  assert.equal(result.ok, true)
+  assert.deepEqual([downloads, installs, retries], [2, 2, [2, 2]])
+})
+
+test('持续断网重试有上限，下载失败不会安装或重载', async () => {
+  let calls = 0
+  await assert.rejects(installV2({
+    pkg, plan, wait: async () => {}, runCli: () => assert.fail(),
+    prepare: async () => { calls++; throw Error('fetch failed') },
+  }), /fetch failed/)
+  assert.equal(calls, 3)
 })

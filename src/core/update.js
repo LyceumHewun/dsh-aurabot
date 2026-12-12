@@ -1,3 +1,6 @@
+import { mkdir, writeFile } from 'node:fs/promises'
+import { gunzipSync } from 'node:zlib'
+import { setTimeout as delay } from 'node:timers/promises'
 import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { redact } from './redact.js'
@@ -118,15 +121,35 @@ export function updatePlan({ latest, mirror, env = hostEnv() }) {
   return { tag, latest, mirror: mirror.prefix, mirrorLabel: mirror.label, installUrl, args, command, tagUrl: releaseUrl + '/tag/' + tag }
 }
 
+const transient = (error) => /fetch failed|terminated|network|timeout|timed out|EAI_AGAIN|ENOTFOUND|ECONN|ETIMEDOUT|ENET|EHOST|EPIPE|socket|(?:FETCH_|HTTP )(?:408|429|5\d\d)|下载中断/i.test(
+  [error?.name, error?.message, error?.code, error?.cause?.code, error?.output].join(' '),
+)
+
+// 仅重试当前联网步骤。版本变化、权限错误等须交还用户处理。
+async function retryStep(run, report = () => {}, wait = delay) {
+  for (let attempt = 1; ; attempt++) {
+    try { return await run() } catch (error) {
+      if (attempt >= 3 || !transient(error)) throw error
+      report({ retry: attempt + 1 })
+      await wait(1000 * attempt)
+      report({ retry: 0 })
+    }
+  }
+}
+
 // 分支源码缺少 lib 和 dist。只在同一镜像既能识别 V2 清单、又能读取编译好的发布包时提示升级。
-async function probe(mirror, { pkg, env, fetchImpl, signal }) {
+async function readVersion(mirror, { pkg, env, fetchImpl, signal }) {
   if (!mirror.id) await assertPublicUrl(mirror.prefix)
   const options = { signal, redirect: 'error', headers: { 'Cache-Control': 'no-cache' } }
   const response = await fetchImpl(mirror.prefix + MANIFEST, options)
   if (!response.ok) throw Error('清单 HTTP ' + response.status)
   const { name, version } = await response.json()
   if (name !== pkg.name || typeof version !== 'string' || !V2_VERSION.test(version)) throw Error('无效的 V2 清单')
-  const plan = updatePlan({ latest: version, mirror, env })
+  return updatePlan({ latest: version, mirror, env })
+}
+
+async function probe(plan, fetchImpl, signal) {
+  const options = { signal, redirect: 'error' }
   const archive = await fetchImpl(plan.installUrl, { ...options, headers: { Range: 'bytes=0-2' } })
   const reader = archive.body?.getReader()
   try {
@@ -145,34 +168,59 @@ async function probe(mirror, { pkg, env, fetchImpl, signal }) {
     // 镜像可能忽略 Range，探测阶段不要下载整个包。
     await reader?.cancel()
   }
-  return { ok: true, current: pkg.version, newer: compareVersions(version, pkg.version) > 0, ...plan }
+  return plan
 }
 
 export function createUpdateChecker({ pkg, log, env = hostEnv(), fetchImpl = fetch, settings = () => ({}) }) {
   let cache
-  async function lookup(mirrors) {
+  async function lookup(mirrors, report, confirmedMirror) {
     const stop = new AbortController()
-    const signal = AbortSignal.any([stop.signal, AbortSignal.timeout(12000)])
     try {
-      return await Promise.any(mirrors.map((mirror) => probe(mirror, { pkg, env, fetchImpl, signal })))
+      const plans = await retryStep(async () => {
+        const rows = []
+        const round = new AbortController()
+        const signal = AbortSignal.any([round.signal, AbortSignal.timeout(8000)])
+        let grace
+        const results = await Promise.allSettled(mirrors.map(async (mirror) => {
+          const plan = await readVersion(mirror, { pkg, env, fetchImpl, signal })
+          rows.push(plan)
+          // 给其他镜像留出响应时间，避免最快的旧缓存决定目标版本。
+          if (rows.length === 1) grace = setTimeout(() => round.abort(), 1500)
+        }))
+        clearTimeout(grace)
+        if (!rows.length) {
+          const errors = results.map((r) => r.reason)
+          throw errors.find(transient) || errors[0]
+        }
+        rows.sort((a, b) => compareVersions(b.latest, a.latest))
+        return rows.filter((r) => r.latest === rows[0].latest)
+      }, report)
+      const eligible = plans.filter((p) => !confirmedMirror || p.mirror === confirmedMirror)
+      if (!eligible.length) return { ok: false, message: '所选镜像未返回最新 V2，请重新检测并确认。' }
+      const plan = await retryStep(async () => {
+        const signal = AbortSignal.any([stop.signal, AbortSignal.timeout(10000)])
+        try { return await Promise.any(eligible.map((item) => probe(item, fetchImpl, signal))) }
+        catch (error) { throw error.errors.find(transient) || error.errors[0] }
+      }, report)
+      return { ok: true, current: pkg.version, newer: compareVersions(plan.latest, pkg.version) > 0, ...plan }
     } catch (error) {
-      log?.debug?.('V2 镜像检查失败', error.errors?.map((e) => e.message))
+      log?.debug?.('V2 镜像检查失败', error.message)
       return { ok: false, message: '无法通过所选 GitHub 镜像读取 V2 版本或安装包，请稍后重试或在「安全防护」更换镜像。' }
     } finally {
       stop.abort()
     }
   }
-  return async function check({ force = false, confirmedMirror } = {}) {
-    const mirrors = selectedMirrors(settings()).filter((m) => !confirmedMirror || m.prefix === confirmedMirror)
-    if (!mirrors.length) return { ok: false, message: 'GitHub 镜像配置无效或已更改，请检查「安全防护」后重新检测。' }
-    if (confirmedMirror) return lookup(mirrors)
+  return async function check({ force = false, confirmedMirror, report } = {}) {
+    const mirrors = selectedMirrors(settings())
+    if (!mirrors.length || (confirmedMirror && !mirrors.some((m) => m.prefix === confirmedMirror))) return { ok: false, message: 'GitHub 镜像配置无效或已更改，请检查「安全防护」后重新检测。' }
+    if (confirmedMirror) return lookup(mirrors, report, confirmedMirror)
     const key = mirrors.map((m) => m.prefix).join(',')
     if (cache?.key === key && (cache.pending || (!force && cache.until > Date.now()))) return cache.value
     const entry = { key, pending: true, value: lookup(mirrors) }
     cache = entry
     const result = await entry.value
     entry.pending = false
-    entry.until = result.ok ? Date.now() + 10 * 60_000 : 0
+    entry.until = result.ok ? Date.now() + 60_000 : 0
     return result
   }
 }
@@ -202,8 +250,33 @@ export function updateReporter(installUrl, report) {
   }
 }
 
+// 下载和安装分开，依赖下载失败时不重新拉取框架包。
+export async function downloadV2(plan, profileDir, report, fetchImpl = fetch) {
+  report({ phase: 'download', received: 0, total: 0 })
+  const res = await fetchImpl(plan.installUrl, { redirect: 'error', signal: AbortSignal.timeout(90000) })
+  if (!res.ok || !res.body) throw Error('下载 HTTP ' + res.status)
+  const total = Number(res.headers.get('content-length')) || 0
+  let received = 0
+  const chunks = []
+  for await (const chunk of res.body) {
+    received += chunk.length
+    if (received > 128 * 1024 * 1024) throw Error('安装包过大')
+    chunks.push(chunk)
+    report({ phase: 'download', received, total })
+  }
+  if (total && received !== total) throw Error('安装包下载中断')
+  const buf = Buffer.concat(chunks)
+  try { gunzipSync(buf, { maxOutputLength: 512 * 1024 * 1024 }) }
+  catch { throw Error('安装包下载中断或损坏') }
+  const cache = join(profileDir, '.aurabot-releases')
+  await mkdir(cache, { recursive: true })
+  const file = join(cache, 'aurabot-' + plan.latest + '.tgz')
+  await writeFile(file, buf)
+  return file
+}
+
 // 所有宿主都使用当前 DSH CLI。仅本次安装跳过依赖生命周期脚本，不修改全局构建授权。
-export async function installV2({ plan, pkg, manager, profileDir, runCli, report = () => {} }) {
+export async function installV2({ plan, pkg, manager, profileDir, runCli, report = () => {}, prepare = downloadV2, wait = delay }) {
   if (linkInstallOf({ profileDir, packageName: pkg.name }) || process.env.AURABOT_DEV === '1') {
     return { ok: false, message: '当前为本地链接或开发模式，已保留源码，请在正式安装的 V1 中升级。' }
   }
@@ -218,9 +291,18 @@ export async function installV2({ plan, pkg, manager, profileDir, runCli, report
       return { ok: false, message: '当前 DSH 配置中没有可替换的 V1 安装，请检查插件管理。' }
     }
   }
-  report({ phase: 'download', received: 0, total: 0 })
-  const result = await runCli([...plan.args, '--reporter=ndjson'], updateReporter(plan.installUrl, report))
-  if (!result.ok) return result
+  const file = await retryStep(() => prepare(plan, profileDir, report), report, wait)
+  const args = plan.args.map((arg) => arg === plan.installUrl ? file : arg)
+  try {
+    await retryStep(async () => {
+      report({ phase: 'install', added: 0, packages: 0, resolved: 0 })
+      const result = await runCli([...args, '--reporter=ndjson'], updateReporter(file, report))
+      if (!result.ok) throw result
+    }, report, wait)
+  } catch (error) {
+    if (error?.ok === false) return error
+    throw error
+  }
   report({ phase: 'verify' })
   if (profileDir) {
     const dir = join(profileDir, 'node_modules', pkg.name)
@@ -248,7 +330,7 @@ export function createUpdateApplier({ check, install, reload, log }) {
   let state = { phase: 'idle', busy: false }
   const report = (patch) => { state = { ...state, ...patch } }
   async function run(body) {
-    const plan = await check({ force: true, confirmedMirror: body.mirror })
+    const plan = await check({ force: true, confirmedMirror: body.mirror, report })
     if (!plan.ok) return plan
     if (!plan.newer || plan.latest !== body.version || plan.mirror !== body.mirror) return { ok: false, message: 'V2 版本或镜像已变化，请重新检测并确认。' }
     report({ mirrorLabel: plan.mirrorLabel })
