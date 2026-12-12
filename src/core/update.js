@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { redact } from './redact.js'
 import { assertPublicUrl } from './net.js'
 
 const STAGE = { alpha: 1, beta: 2, rc: 3 }
@@ -112,7 +113,7 @@ export function updatePlan({ latest, mirror, env = hostEnv() }) {
   const tag = 'v' + latest
   const releaseUrl = 'https://github.com/' + REPO + '/releases'
   const installUrl = mirror.prefix + releaseUrl + '/download/' + tag + '/aurabot-' + latest + '.tgz'
-  const args = ['plugin', '--profile', env.profile, 'add', installUrl]
+  const args = ['plugin', '--profile', env.profile, 'add', installUrl, '--ignore-scripts']
   const command = (env.platform === 'win32' ? '& ' : '') + '"' + env.cli + '" ' + args.join(' ')
   return { tag, latest, mirror: mirror.prefix, mirrorLabel: mirror.label, installUrl, args, command, tagUrl: releaseUrl + '/tag/' + tag }
 }
@@ -176,8 +177,33 @@ export function createUpdateChecker({ pkg, log, env = hostEnv(), fetchImpl = fet
   }
 }
 
-// HMR 宿主不允许管理器直接覆盖正在运行的插件，沿用 CLI 安装，再核对实际落盘的版本。
-export async function installV2({ plan, pkg, manager, profileDir, hmr, runCli }) {
+// 只转发当前发布包的字节和依赖计数。ndjson 还包含整份 manifest 和环境路径，不能直接交给面板。
+export function updateReporter(installUrl, report) {
+  let total = 0, packages = 0, added = 0, resolved = 0
+  let installing = false
+  return (line) => {
+    let event
+    try { event = JSON.parse(line) } catch { return }
+    if (event?.name === 'pnpm:fetching-progress' && event.packageId === installUrl) {
+      if (event.status === 'started') total = Number(event.size) || 0
+      report({ phase: 'download', received: Number(event.downloaded) || 0, total })
+    } else if (event?.name === 'pnpm:progress') {
+      if (event.status === 'resolved') resolved++
+      if (event.status === 'imported') added++
+      if (event.packageId === installUrl && ['fetched', 'found_in_store'].includes(event.status)) installing = true
+      if (installing) report({ phase: 'install', added, packages, resolved })
+    } else if (event?.name === 'pnpm:stats' && Number.isInteger(event.added)) {
+      installing = true
+      packages = event.added
+      report({ phase: 'install', added, packages, resolved })
+    } else if (event?.name === 'pnpm:stage' && event.stage === 'importing_done') {
+      report({ phase: 'verify' })
+    }
+  }
+}
+
+// 所有宿主都使用当前 DSH CLI。仅本次安装跳过依赖生命周期脚本，不修改全局构建授权。
+export async function installV2({ plan, pkg, manager, profileDir, runCli, report = () => {} }) {
   if (linkInstallOf({ profileDir, packageName: pkg.name }) || process.env.AURABOT_DEV === '1') {
     return { ok: false, message: '当前为本地链接或开发模式，已保留源码，请在正式安装的 V1 中升级。' }
   }
@@ -186,46 +212,54 @@ export async function installV2({ plan, pkg, manager, profileDir, hmr, runCli })
   }
   if (manager?.listBundles) {
     const bundle = (await manager.listBundles()).find((b) => b.name === pkg.name)
-    if (!bundle?.installed || bundle.availability !== 'profile' || !bundle.version?.startsWith('1.')) {
+    // 旧版命令可能在写入包以后才报 ERR_PNPM_IGNORED_BUILDS，允许对同一目标重试。
+    if (!bundle?.installed || bundle.availability !== 'profile' ||
+        (!bundle.version?.startsWith('1.') && bundle.version !== plan.latest)) {
       return { ok: false, message: '当前 DSH 配置中没有可替换的 V1 安装，请检查插件管理。' }
     }
   }
-  if (manager?.installBundle && !hmr) {
-    const expected = { name: pkg.name, version: plan.latest }
-    const result = await manager.installBundle(plan.installUrl, { enabled: true, expected })
-    if (['applied', 'restart-required'].includes(result?.application)) return { ok: true }
-    return { ok: false, message: 'DSH 未能完成 V2 安装，请检查插件管理或更换 GitHub 镜像。' }
-  }
-  const result = await runCli(plan.args)
-  if (!result.ok || !profileDir) return result
-  const actual = JSON.parse(readFileSync(join(profileDir, 'node_modules', pkg.name, 'package.json'), 'utf8'))
-  if (actual.name !== pkg.name || actual.version !== plan.latest) return { ok: false, message: '安装版本与确认的 V2 版本不符，请检查 DSH 插件管理。' }
-  return result
-}
-
-// 浏览器只能确认显示过的版本和镜像。安装地址由服务端在锁内重新校验并生成。
-export function createUpdateApplier({ check, install }) {
-  let busy = false
-  let installed
-  return async (body) => {
-    if (body?.confirm !== true || !body.version || !body.mirror) return { ok: false, message: '请先确认 V2 大版本升级和数据丢失风险。' }
-    if (busy) return { ok: false, message: '正在更新，请稍候。' }
-    if (installed) return installed
-    busy = true
-    try {
-      const plan = await check({ force: true, confirmedMirror: body.mirror })
-      if (!plan.ok) return plan
-      if (!plan.newer || plan.latest !== body.version || plan.mirror !== body.mirror) return { ok: false, message: 'V2 版本或镜像已变化，请重新检测并确认。' }
-      const result = await install(plan)
-      if (!result.ok) return result
-      installed = { ok: true, message: '已通过 ' + plan.mirrorLabel + ' 安装 v' + plan.latest + '。请重启 DSH，在 V2 引导中选择「备份后迁移」，再核对人格和记忆。' }
-      return installed
-    } catch (error) {
-      return { ok: false, message: 'V2 更新失败：' + error.message }
-    } finally {
-      busy = false
+  report({ phase: 'download', received: 0, total: 0 })
+  const result = await runCli([...plan.args, '--reporter=ndjson'], updateReporter(plan.installUrl, report))
+  if (!result.ok) return result
+  report({ phase: 'verify' })
+  if (profileDir) {
+    const dir = join(profileDir, 'node_modules', pkg.name)
+    const actual = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'))
+    const files = ['index.mjs', 'lib/packages/app/index.js', 'dist/client.js', 'cordis.patch.yml']
+    if (actual.name !== pkg.name || actual.version !== plan.latest || files.some((f) => !existsSync(join(dir, f)))) {
+      return { ok: false, message: '安装包版本不符或缺少运行文件，请检查 DSH 插件管理。' }
     }
   }
+  return { ok: true }
+}
+
+// 后台任务由宿主持有，刷新概览或关闭浏览器不会重复安装。只保留当前任务的最新快照。
+export function createUpdateApplier({ check, install }) {
+  let state = { phase: 'idle', busy: false }
+  const report = (patch) => { state = { ...state, ...patch } }
+  async function run(body) {
+    const plan = await check({ force: true, confirmedMirror: body.mirror })
+    if (!plan.ok) return plan
+    if (!plan.newer || plan.latest !== body.version || plan.mirror !== body.mirror) return { ok: false, message: 'V2 版本或镜像已变化，请重新检测并确认。' }
+    report({ mirrorLabel: plan.mirrorLabel })
+    const result = await install(plan, report)
+    if (!result.ok) return result
+    return { ok: true, message: '已通过 ' + plan.mirrorLabel + ' 镜像安装 v' + plan.latest + '。请重启 DSH，在 V2 引导中选择「备份后迁移」，再核对人格和记忆。' }
+  }
+  async function apply(body) {
+    if (body?.confirm !== true || typeof body.version !== 'string' || !V2_VERSION.test(body.version) || typeof body.mirror !== 'string' || !body.mirror) return { ok: false, message: '请先确认 V2 大版本升级和数据丢失风险。' }
+    if (state.busy) return { ok: false, message: '正在更新，请稍候。', progress: state }
+    if (state.phase === 'done') return state.result
+    state = { busy: true, phase: 'check', latest: body.version, startedAt: Date.now() }
+    const task = run(body).catch((error) => ({ ok: false, message: 'V2 更新失败：' + redact(error.message) }))
+      .then((result) => {
+        report({ busy: false, phase: result.ok ? 'done' : 'failed', result })
+        return result
+      })
+    return body.background === true ? { ok: true, progress: state } : task
+  }
+  apply.progress = () => state
+  return apply
 }
 
 /** CHANGELOG.md 里某个版本那一段（「## 0.3.0」到下一个「## 」）。 */

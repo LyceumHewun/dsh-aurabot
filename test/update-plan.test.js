@@ -26,10 +26,10 @@ test('不同宿主的命令和实际参数都只使用 GitHub Release 镜像安�
   const latest = '2.0.0'
   const url = 'https://ghfast.top/https://github.com/aureth-labs/dsh-aurabot/releases/download/v2.0.0/aurabot-2.0.0.tgz'
   const win = updatePlan({ latest, mirror, env: hostEnv({ platform: 'win32', cli: 'C:\\tools\\dsh.cmd', profile: 'desktop' }) })
-  assert.equal(win.command, '& "C:\\tools\\dsh.cmd" plugin --profile desktop add ' + url)
+  assert.equal(win.command, '& "C:\\tools\\dsh.cmd" plugin --profile desktop add ' + url + ' --ignore-scripts')
   const lin = updatePlan({ latest, mirror, env: hostEnv({ platform: 'linux', cli: '/usr/bin/dsh', profile: 'work' }) })
-  assert.equal(lin.command, '"/usr/bin/dsh" plugin --profile work add ' + url)
-  assert.deepEqual(lin.args, ['plugin', '--profile', 'work', 'add', url])
+  assert.equal(lin.command, '"/usr/bin/dsh" plugin --profile work add ' + url + ' --ignore-scripts')
+  assert.deepEqual(lin.args, ['plugin', '--profile', 'work', 'add', url, '--ignore-scripts'])
   assert.equal(lin.directCommand, undefined)
   assert.throws(() => updatePlan({ latest: '2.0.0&bad', mirror }))
 })

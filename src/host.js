@@ -14,6 +14,7 @@ import { readFileSync, existsSync, writeFileSync, unlinkSync, statSync, mkdirSyn
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { spawn } from 'node:child_process'
+import { createInterface } from 'node:readline'
 import net from 'node:net'
 import { isDeepStrictEqual } from 'node:util'
 import { randomUUID } from 'node:crypto'
@@ -38,7 +39,7 @@ import { mimeOf } from './chat/inbound.js'
 import { createMediaAccess } from './core/media.js'
 import { buildFaceIndex } from './chat/faces.js'
 import { FACE_TABLE } from './chat/face-table.js'
-import { dataDir, ensureDir } from './core/store.js'
+import { dataDir, dshHome, ensureDir } from './core/store.js'
 import { createUsageFx } from './core/usage-fx.js'
 import { initUsage, usageReport, closeUsage } from './core/usage.js'
 import { createUpdateChecker, createUpdateApplier, installV2, changelogSection, hostEnv, resolveMirror, MIRROR_PRESETS } from './core/update.js'
@@ -114,7 +115,7 @@ function tcpOpen(port, host = '127.0.0.1', timeoutMs = 800) {
 }
 
 /** 跑更新命令，收集输出；3 分钟没结束就杀掉。 */
-function runUpdate(cmd, args, env, shell = false) {
+function runUpdate(cmd, args, env, shell, onLine) {
   return new Promise((resolve) => {
     let out = ''
     let done = false
@@ -129,14 +130,29 @@ function runUpdate(cmd, args, env, shell = false) {
       try { child.kill() } catch (error) {}
       finish({ ok: false, message: '更新超时（3 分钟），可能网络不通', output: out.slice(-4000) })
     }, 180000)
-    child.stdout?.on('data', (b) => { out += String(b) })
-    child.stderr?.on('data', (b) => { out += String(b) })
+    for (const stream of [child.stdout, child.stderr]) {
+      if (!stream) continue
+      createInterface({ input: stream, crlfDelay: Infinity }).on('line', (line) => {
+        if (done) return
+        if (line.startsWith('{')) {
+          onLine(line)
+          if (!line.includes('"level":"error"')) return
+          try {
+            const event = JSON.parse(line)
+            line = [event.err?.code || event.code, event.err?.message || event.message].filter(Boolean).join(' ')
+          } catch { return }
+        }
+        if (line) out = (out + redact(line) + '\n').slice(-4000)
+      })
+    }
     child.on('error', (error) => { clearTimeout(timer); finish({ ok: false, message: '更新失败：' + error.message }) })
-    child.on('exit', (code) => {
+    child.on('close', (code) => {
       clearTimeout(timer)
       finish(code === 0
         ? { ok: true, message: '更新命令跑完了，重启 DSH 生效', output: out.slice(-4000) }
-        : { ok: false, message: '更新命令退出码 ' + code, output: out.slice(-4000) })
+        : { ok: false, message: out.includes('ERR_PNPM_IGNORED_BUILDS')
+          ? '依赖的构建脚本被拦截，请检查 DSH 的插件安装配置。'
+          : 'DSH 安装未完成（退出码 ' + code + '），请检查错误详情后重试。', output: out.trim() })
     })
   })
 }
@@ -2173,17 +2189,22 @@ export function apply(ctx) {
   const checkUpdate = createUpdateChecker({ pkg: PKG, log, env: updateEnv, settings: () => getConfig().update })
   const applyUpdate = createUpdateApplier({
     check: checkUpdate,
-    install: (plan) => installV2({
-      plan, pkg: PKG, profileDir: profile?.dir || process.env.DSH_PROFILE_DIR,
+    install: (plan, report) => installV2({
+      plan, report, pkg: PKG, profileDir: profile?.dir || process.env.DSH_PROFILE_DIR || join(dshHome(), 'profiles', updateEnv.profile),
       manager: ctx.get?.('pluginManager', false),
-      hmr: ctx.get?.('hmr', false),
-      runCli: (args) => {
+      runCli: (args, onLine) => {
         const exec = updateExec(updateEnv, args)
-        return runUpdate(exec.cmd, exec.cmdArgs, exec.env, exec.shell)
+        return runUpdate(exec.cmd, exec.cmdArgs, exec.env, exec.shell, onLine)
       },
     }),
   })
-  route('/update/check', (req) => checkUpdate({ force: query(req).force === '1' }))
+  route('/update/progress', () => ({ ok: true, progress: applyUpdate.progress() }))
+  route('/update/check', async (req) => {
+    const progress = applyUpdate.progress()
+    if (progress.busy || progress.phase === 'done') return { ok: true, progress }
+    const result = await checkUpdate({ force: query(req).force === '1' })
+    return { ...result, progress: applyUpdate.progress() }
+  })
   route('/update/apply', async (req) => {
     if (req.method !== 'POST') return { ok: false, message: '请在概览页确认升级到 V2。' }
     return applyUpdate(await readBody(req))

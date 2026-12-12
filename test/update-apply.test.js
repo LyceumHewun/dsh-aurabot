@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createUpdateApplier, installV2, linkInstallOf, selectedMirrors, updatePlan } from '../src/core/update.js'
+import { createUpdateApplier, installV2, linkInstallOf, selectedMirrors, updatePlan, updateReporter } from '../src/core/update.js'
 
 const pkg = { name: 'dsh-aurabot-qq', version: '1.3.2' }
 const plan = { ok: true, newer: true, ...updatePlan({ latest: '2.0.0-beta.30', mirror: selectedMirrors({ mirror: 'ghfast' })[0] }) }
@@ -30,35 +30,81 @@ test('只安装明确确认且二次检查一致的版本和镜像，拒绝并�
   assert.equal(installs, 1)
 })
 
-test('DSH 管理器按镜像 URL 和期望包名、版本安装，失败时不尝试直连', async () => {
+test('使用已确认的镜像，严格跳过构建脚本；安装失败可重试，不能降级直连', async () => {
   const calls = []
   const manager = {
-    listBundles: async () => [{ ...pkg, installed: true, availability: 'profile' }],
-    installBundle: async (...args) => { calls.push(args); return { application: calls.length === 1 ? 'failed' : 'restart-required' } },
+    listBundles: async () => [{ ...pkg, installed: true, availability: 'profile', version: calls.length ? plan.latest : pkg.version }],
+  }
+  const runCli = async (args) => {
+    calls.push(args)
+    return calls.length === 1 ? { ok: false, message: 'ERR_PNPM_IGNORED_BUILDS' } : { ok: true }
   }
   const apply = createUpdateApplier({
     check: async () => plan,
-    install: (plan) => installV2({ pkg, manager, plan }),
+    install: (plan, report) => installV2({ pkg, manager, plan, report, runCli }),
   })
   assert.equal((await apply(body)).ok, false)
-  assert.deepEqual(calls, [[plan.installUrl, { enabled: true, expected: { name: pkg.name, version: body.version } }]])
+  assert.equal(apply.progress().phase, 'failed')
+  assert.deepEqual(calls, [['plugin', '--profile', plan.args[2], 'add', plan.installUrl, '--ignore-scripts', '--reporter=ndjson']])
   assert.equal((await apply(body)).ok, true)
   assert.equal(calls.length, 2)
+  assert.equal(apply.progress().phase, 'done')
 })
 
-test('HMR 走当前宿主 CLI，失败不切换直连，必须核对安装结果', async (t) => {
+test('CLI 成功后核对版本与运行文件，保护 link 安装', async (t) => {
   const profileDir = mkdtempSync(join(tmpdir(), 'aurabot-cli-'))
   t.after(() => rmSync(profileDir, { recursive: true, force: true }))
   const dir = join(profileDir, 'node_modules', pkg.name)
-  mkdirSync(dir, { recursive: true })
-  const runCli = async (args) => { assert.deepEqual(args, plan.args); return { ok: true } }
-  const install = () => installV2({ pkg, hmr: true, profileDir, plan, runCli })
+  mkdirSync(join(dir, 'lib/packages/app'), { recursive: true })
+  mkdirSync(join(dir, 'dist'), { recursive: true })
+  const runCli = async (args) => { assert.deepEqual(args, [...plan.args, '--reporter=ndjson']); return { ok: true } }
+  const install = () => installV2({ pkg, profileDir, plan, runCli })
   writeFileSync(join(dir, 'package.json'), JSON.stringify(pkg))
   assert.equal((await install()).ok, false)
   writeFileSync(join(dir, 'package.json'), JSON.stringify({ ...pkg, version: plan.latest }))
+  assert.equal((await install()).ok, false)
+  for (const file of ['index.mjs', 'lib/packages/app/index.js', 'dist/client.js', 'cordis.patch.yml']) writeFileSync(join(dir, file), '')
   assert.equal((await install()).ok, true)
   writeFileSync(join(profileDir, 'package.json'), JSON.stringify({ dependencies: { [pkg.name]: 'link:dev' } }))
   assert.equal((await install()).ok, false)
+})
+
+test('解析实际下载字节、安装进度和缓存命中，不透传其他包和日志', () => {
+  const events = []
+  const line = updateReporter(plan.installUrl, (progress) => events.push(progress))
+  const send = (name, fields) => line(JSON.stringify({ name: 'pnpm:' + name, packageId: plan.installUrl, ...fields }))
+  line('not-json')
+  send('fetching-progress', { packageId: 'other', size: 200, status: 'started' })
+  send('package-manifest', { private: 'secret' })
+  assert.equal(events.length, 0)
+  send('fetching-progress', { size: 32736103, status: 'started' })
+  send('fetching-progress', { downloaded: 720018, status: 'in_progress' })
+  assert.deepEqual(events.at(-1), { phase: 'download', total: 32736103, received: 720018 })
+  send('progress', { status: 'found_in_store' })
+  assert.equal(events.at(-1).phase, 'install')
+  send('progress', { status: 'resolved' })
+  send('stats', { added: 137 })
+  send('progress', { status: 'imported' })
+  assert.deepEqual(events.at(-1), { phase: 'install', packages: 137, added: 1, resolved: 1 })
+  send('stage', { stage: 'importing_done' })
+  assert.equal(events.at(-1).phase, 'verify')
+})
+
+test('后台安装立即返回进度，轮询可恢复，重复请求不重复安装', async () => {
+  let end
+  const install = async (_, report) => {
+    report({ phase: 'download', received: 101, total: 200 })
+    return new Promise((resolve) => { end = resolve })
+  }
+  const apply = createUpdateApplier({ check: async () => plan, install })
+  const response = await apply({ ...body, background: true })
+  assert.equal(response.progress.busy, true)
+  assert.equal(apply.progress().received, 101)
+  assert.equal((await apply(body)).ok, false)
+  end({ ok: true })
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(apply.progress().busy, false)
+  assert.equal(apply.progress().result.ok, true)
 })
 
 test('本地 link: 安装保护：读 profile package.json，只认 link: 依赖', () => {
