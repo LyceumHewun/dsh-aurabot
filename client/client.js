@@ -413,7 +413,7 @@ body[data-ds-dark-theme] .ab-root,.ab-root.ab-dark{--ab-deep:#9cc4f5;--ab-sea:#6
 .ab-upgrade-final .ab-btn{min-height:46px;justify-content:center;padding-inline:20px}
 .ab-hold{position:relative;isolation:isolate;overflow:hidden;flex:1 1 190px;min-height:46px;border:0;border-radius:12px;padding:10px 14px;background:#cc2539;color:#fff;box-shadow:0 4px 12px #b5122726;cursor:pointer;font:inherit;font-weight:650;font-variant-numeric:tabular-nums;touch-action:none;-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
 .ab-hold:focus-visible{outline:3px solid var(--ab-err);outline-offset:3px}
-.ab-hold-fill{position:absolute;inset:0 auto 0 0;z-index:-1;background:linear-gradient(105deg,#890e27,#a91125);box-shadow:inset -2px 0 #ffffff9c}
+.ab-hold-fill{position:absolute;inset:0;transform-origin:left;z-index:-1;background:linear-gradient(105deg,#890e27,#a91125);box-shadow:inset -2px 0 #ffffff9c}
 .ab-hold-label{display:flex;align-items:center;justify-content:center;gap:8px}
 .ab-hold>*{pointer-events:none}
 @media(max-width:380px){.ab-upgrade-final .ab-flex{flex-direction:column-reverse;align-items:stretch}.ab-upgrade-final .ab-hold{flex:auto}}
@@ -1267,7 +1267,7 @@ body[data-ds-dark-theme] .ab-root,.ab-root.ab-dark{--ab-shadow:0 1px 2px rgba(0,
       const [elapsed, setElapsed] = useState(null)
       const cancel = () => {
         if (!active.current) return
-        cancelAnimationFrame(active.current.frame)
+        clearTimeout(active.current.timer)
         active.current = null
         setElapsed(null)
       }
@@ -1280,53 +1280,68 @@ body[data-ds-dark-theme] .ab-root,.ab-root.ab-dark{--ab-shadow:0 1px 2px rgba(0,
           cancel()
         }
       }, [])
-      const start = (input, button) => {
+      // 从原始输入事件计时，独立于绘制帧率。计时器延迟时，松手也会核对截止时间。
+      const stamp = (event) => {
+        const now = performance.now()
+        return event.timeStamp > 0 && event.timeStamp <= now ? event.timeStamp : now
+      }
+      const finishHold = (ms) => {
+        cancel()
+        return onConfirm(Math.floor(ms))
+      }
+      const start = (input, event) => {
         if (active.current || document.hidden) return
-        const hold = { input, start: performance.now() }
+        const hold = { input, start: stamp(event), button: event.currentTarget }
         active.current = hold
-        setElapsed(0)
         const tick = () => {
           if (active.current !== hold) return
-          if (document.hidden || !button.isConnected) return cancel()
+          if (document.hidden || !hold.button.isConnected) return cancel()
           const ms = performance.now() - hold.start
-          if (ms >= duration) {
-            active.current = null
-            setElapsed(duration)
-            return onConfirm(Math.floor(ms))
-          }
+          if (ms >= duration) return finishHold(ms)
           setElapsed(ms)
-          hold.frame = requestAnimationFrame(tick)
+          hold.timer = setTimeout(tick, Math.min(100, duration - ms))
         }
-        hold.frame = requestAnimationFrame(tick)
+        tick()
+      }
+      const release = (input, event) => {
+        const hold = active.current
+        if (!hold || hold.input !== input) return
+        const ms = stamp(event) - hold.start
+        if (ms >= duration && !document.hidden && hold.button.isConnected) return finishHold(ms)
+        cancel()
       }
       const stopPointer = (e) => { if (active.current?.input === e.pointerId) cancel() }
+      const inside = (e) => {
+        const rect = e.currentTarget.getBoundingClientRect()
+        return e.clientX >= rect.left && e.clientX <= rect.right && e.clientY >= rect.top && e.clientY <= rect.bottom
+      }
       return h('button', {
         type: 'button', className: 'ab-hold', 'aria-label': '长按 5 秒确认升级', 'aria-describedby': 'ab-hold-tip',
         onPointerDown: (e) => {
           if (e.button !== 0 || !e.isPrimary || active.current) return
           e.currentTarget.setPointerCapture(e.pointerId)
-          start(e.pointerId, e.currentTarget)
+          start(e.pointerId, e)
         },
         onPointerMove: (e) => {
           if (active.current?.input !== e.pointerId) return
           // 捕获指针后移出元素也会继续收到移动事件，触屏同样检查边界。
-          const rect = e.currentTarget.getBoundingClientRect()
-          if (!(e.buttons & 1) || e.clientX < rect.left || e.clientX > rect.right || e.clientY < rect.top || e.clientY > rect.bottom) cancel()
+          if (!(e.buttons & 1) || !inside(e)) cancel()
         },
-        onPointerUp: stopPointer, onPointerCancel: stopPointer, onPointerLeave: stopPointer, onLostPointerCapture: stopPointer,
+        onPointerUp: (e) => inside(e) ? release(e.pointerId, e) : stopPointer(e),
+        onPointerCancel: stopPointer, onPointerLeave: stopPointer, onLostPointerCapture: stopPointer,
         onContextMenu: (e) => e.preventDefault(), onBlur: cancel,
         onKeyDown: (e) => {
           if (e.key !== ' ' && e.key !== 'Enter') return
           e.preventDefault()
-          if (!e.repeat && !e.isComposing) start(e.key, e.currentTarget)
+          if (!e.repeat && !e.isComposing) start(e.key, e)
         },
-        onKeyUp: (e) => { if (active.current?.input === e.key) cancel() },
+        onKeyUp: (e) => release(e.key, e),
       },
-      h('span', { className: 'ab-hold-fill', style: { width: (elapsed / duration * 100) + '%' } }),
+      h('span', { className: 'ab-hold-fill', style: { transform: 'scaleX(' + (elapsed / duration) + ')', transition: elapsed ? 'transform 100ms linear' : 'none' } }),
       h('span', { className: 'ab-hold-label' },
         h('svg', { width: 17, height: 17, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2, 'aria-hidden': true },
           h('rect', { x: 5, y: 10, width: 14, height: 11, rx: 3 }), h('path', { d: 'M8 10V7a4 4 0 0 1 8 0v3M12 14v3' })),
-        elapsed === null ? '长按 5 秒确认升级' : '继续按住 · 还剩 ' + Math.ceil((duration - elapsed) / 1000) + ' 秒'))
+        elapsed === null ? '长按 5 秒确认升级' : '继续按住 · ' + (Math.ceil((duration - elapsed) / 100) / 10).toFixed(1) + ' 秒'))
     }
 
     // 每次进入概览重新挂载。仅更新日志使用已读标记，取消升级不影响下一次提示。

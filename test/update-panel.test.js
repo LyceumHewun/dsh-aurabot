@@ -10,7 +10,7 @@ const release = { ok: true, newer: true, latest: '2.0.0-beta.30', current: '1.3.
 // 单独挂载概览的更新组件，模拟状态、effect 和原生 dialog，不需要 DSH 或浏览器。
 function mount({ get, post, location, clock = Date }) {
   const state = [], effects = []
-  let index, pending, nodes, open = false, timer, frame, time = 0
+  let index, pending, nodes, open = false, timer, time = 0
   const events = new EventTarget()
   const button = {
     isConnected: true, setPointerCapture() {},
@@ -19,7 +19,6 @@ function mount({ get, post, location, clock = Date }) {
   const dialog = { showModal() { open = true }, close() { open = false } }
   const renderComponent = component.runInNewContext({
     window: events, document: events, performance: { now: () => time },
-    requestAnimationFrame: (cb) => { frame = cb; return 1 }, cancelAnimationFrame: () => { frame = null },
     setTimeout: (cb) => { timer = cb }, clearTimeout: () => { timer = null },
     get, post, panelGet: get, location, URL, Date: clock, Fragment: 'fragment', Btn: 'button',
     h(type, props, ...children) {
@@ -62,13 +61,14 @@ function mount({ get, post, location, clock = Date }) {
       props[name]({ currentTarget: button, pointerId: 1, isPrimary: true, button: 0, buttons: 1, clientX: 20, clientY: 10, preventDefault() {}, ...extra })
     },
     signal: (name) => events.dispatchEvent(new Event(name)),
-    advance(ms) {
+    advance(ms, delayed = false) {
       time += ms
-      const run = frame
-      frame = null
+      if (delayed) return
+      const run = timer
+      timer = null
       return run?.()
     },
-    fill: () => nodes.find((node) => node.props?.className === 'ab-hold-fill')?.props.style.width,
+    fill: () => nodes.find((node) => node.props?.className === 'ab-hold-fill')?.props.style.transform,
     bar: () => nodes.find((n) => n.props?.role === 'progressbar')?.props,
     click: (label) => nodes.find((node) => node.type === 'button' && node.children.includes(label)).props.onClick(),
     text: () => nodes.flatMap((n) => n.children.filter((child) => typeof child === 'string')).join(''),
@@ -125,11 +125,11 @@ test('第一层确定、短按、多次断续按压均不安装，连续按满 5
   panel.pointer('onPointerDown')
   await panel.advance(2500)
   await panel.render()
-  assert.equal(panel.fill(), '50%')
-  assert.match(panel.text(), /还剩 3 秒/)
+  assert.equal(panel.fill(), 'scaleX(0.5)')
+  assert.match(panel.text(), /继续按住 · 2\.5 秒/)
   panel.pointer('onPointerUp')
   await panel.render()
-  assert.equal(panel.fill(), '0%')
+  assert.equal(panel.fill(), 'scaleX(0)')
   for (const stop of ['onPointerUp', 'onPointerCancel', 'onPointerLeave', 'onLostPointerCapture', 'onPointerMove', 'onBlur', 'blur', 'visibilitychange']) {
     panel.pointer('onPointerDown')
     await panel.advance(4999)
@@ -143,6 +143,23 @@ test('第一层确定、短按、多次断续按压均不安装，连续按满 5
   assert.deepEqual(calls, [])
   await panel.advance(1)
   await panel.advance(5000)
+  assert.deepEqual(calls, [5000])
+})
+
+test('主线程延迟时按输入时间判断，刚满五秒松手也能立即提交', async () => {
+  const calls = []
+  const panel = mount({ get: async () => release, post: async (_, body) => { calls.push(body.heldMs); return { ok: true } } })
+  await panel.render()
+  await panel.render()
+  panel.click('确定')
+  await panel.render()
+  await panel.advance(800)
+  panel.pointer('onPointerDown', { timeStamp: 100 })
+  await panel.advance(4200)
+  assert.deepEqual(calls, [])
+  await panel.advance(100, true)
+  panel.pointer('onPointerUp', { timeStamp: 5100 })
+  await panel.advance(100)
   assert.deepEqual(calls, [5000])
 })
 
