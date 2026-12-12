@@ -267,7 +267,11 @@ export function createUpdateApplier({ check, install, reload, log }) {
     return { ok: true, restartRequired: true, message: installed + '自动重载不可用，请重启 DSH，在 V2 引导中选择「备份后迁移」。' }
   }
   async function apply(body) {
-    if (body?.confirm !== true || typeof body.version !== 'string' || !V2_VERSION.test(body.version) || typeof body.mirror !== 'string' || !body.mirror) return { ok: false, message: '请先确认 V2 大版本升级和数据丢失风险。' }
+    // 旧版面板的单次点击只发送 confirm，不能直接开始大版本安装。
+    if (body?.confirm !== true || !Number.isSafeInteger(body.heldMs) || body.heldMs < 5000) {
+      return { ok: false, message: '请刷新概览，阅读升级风险并长按 5 秒确认升级。' }
+    }
+    if (typeof body.version !== 'string' || !V2_VERSION.test(body.version) || typeof body.mirror !== 'string' || !body.mirror) return { ok: false, message: '请先确认 V2 大版本升级和数据丢失风险。' }
     if (state.busy) return { ok: false, message: '正在更新，请稍候。', progress: state }
     if (state.phase === 'done') return state.result
     state = { busy: true, phase: 'check', latest: body.version, startedAt: Date.now() }

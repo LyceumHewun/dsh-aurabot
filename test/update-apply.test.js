@@ -7,7 +7,7 @@ import { createUpdateApplier, installV2, reloadAuraBot, linkInstallOf, selectedM
 
 const pkg = { name: 'dsh-aurabot-qq', version: '1.3.2' }
 const plan = { ok: true, newer: true, ...updatePlan({ latest: '2.0.0-beta.30', mirror: selectedMirrors({ mirror: 'ghfast' })[0] }) }
-const body = { confirm: true, version: plan.latest, mirror: plan.mirror }
+const body = { confirm: true, heldMs: 5000, version: plan.latest, mirror: plan.mirror }
 
 test('只安装明确确认且二次检查一致的版本和镜像，拒绝并发及重复安装', async () => {
   let installs = 0
@@ -20,6 +20,9 @@ test('只安装明确确认且二次检查一致的版本和镜像，拒绝并�
     install: async (actual) => { installs++; assert.equal(actual, plan); return { ok: true } },
   })
   assert.equal((await apply({})).ok, false)
+  for (const heldMs of [undefined, 0, 4999, '5000']) {
+    assert.match((await apply({ ...body, heldMs })).message, /长按 5 秒/)
+  }
   assert.equal((await apply({ ...body, confirm: false })).ok, false)
   assert.equal((await apply({ ...body, version: '2.0.0' })).ok, false)
   assert.equal(installs, 0)

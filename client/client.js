@@ -406,6 +406,17 @@ body[data-ds-dark-theme] .ab-root,.ab-root.ab-dark{--ab-deep:#9cc4f5;--ab-sea:#6
 .ab-upgrade h2{font-size:19px;line-height:1.4;margin:0 0 4px;color:inherit}
 .ab-upgrade p{margin:12px 0}
 .ab-upgrade .ab-flex{justify-content:flex-end;margin-top:18px;gap:10px;flex-wrap:wrap}
+.ab-upgrade-final .ab-upgrade-heading{display:flex;align-items:center;gap:13px}
+.ab-upgrade-alert{display:grid;place-items:center;width:46px;height:46px;flex:none;border-radius:15px;color:var(--ab-err);background:color-mix(in srgb,currentColor 10%,transparent)}
+.ab-upgrade-final .ab-upgrade-risk{padding:12px 14px;border-radius:12px;background:color-mix(in srgb,var(--ab-err) 7%,transparent);border:1px solid color-mix(in srgb,var(--ab-err) 25%,transparent)}
+.ab-upgrade-risk strong{display:block;color:var(--ab-err);margin-bottom:3px}
+.ab-upgrade-final .ab-btn{min-height:46px;justify-content:center;padding-inline:20px}
+.ab-hold{position:relative;isolation:isolate;overflow:hidden;flex:1 1 190px;min-height:46px;border:0;border-radius:12px;padding:10px 14px;background:#cc2539;color:#fff;box-shadow:0 4px 12px #b5122726;cursor:pointer;font:inherit;font-weight:650;font-variant-numeric:tabular-nums;touch-action:none;-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
+.ab-hold:focus-visible{outline:3px solid var(--ab-err);outline-offset:3px}
+.ab-hold-fill{position:absolute;inset:0 auto 0 0;z-index:-1;background:linear-gradient(105deg,#890e27,#a91125);box-shadow:inset -2px 0 #ffffff9c}
+.ab-hold-label{display:flex;align-items:center;justify-content:center;gap:8px}
+.ab-hold>*{pointer-events:none}
+@media(max-width:380px){.ab-upgrade-final .ab-flex{flex-direction:column-reverse;align-items:stretch}.ab-upgrade-final .ab-hold{flex:auto}}
 .ab-note.warn{background:rgba(191,135,0,.08);border-color:rgba(191,135,0,.25)}
 .ab-note.err{background:rgba(207,34,46,.07);border-color:rgba(207,34,46,.25)}
 .ab-steps{counter-reset:s;display:flex;flex-direction:column;gap:10px}
@@ -1249,6 +1260,75 @@ body[data-ds-dark-theme] .ab-root,.ab-root.ab-dark{--ab-shadow:0 1px 2px rgba(0,
             label))))
     }
 
+    // 只有一次连续按住才能升级。填充和提交共用单调时钟，普通 click 无法触发。
+    function HoldToUpgrade({ onConfirm }) {
+      const duration = 5000
+      const active = useRef(null)
+      const [elapsed, setElapsed] = useState(null)
+      const cancel = () => {
+        if (!active.current) return
+        cancelAnimationFrame(active.current.frame)
+        active.current = null
+        setElapsed(null)
+      }
+      useEffect(() => {
+        window.addEventListener('blur', cancel)
+        document.addEventListener('visibilitychange', cancel)
+        return () => {
+          window.removeEventListener('blur', cancel)
+          document.removeEventListener('visibilitychange', cancel)
+          cancel()
+        }
+      }, [])
+      const start = (input, button) => {
+        if (active.current || document.hidden) return
+        const hold = { input, start: performance.now() }
+        active.current = hold
+        setElapsed(0)
+        const tick = () => {
+          if (active.current !== hold) return
+          if (document.hidden || !button.isConnected) return cancel()
+          const ms = performance.now() - hold.start
+          if (ms >= duration) {
+            active.current = null
+            setElapsed(duration)
+            return onConfirm(Math.floor(ms))
+          }
+          setElapsed(ms)
+          hold.frame = requestAnimationFrame(tick)
+        }
+        hold.frame = requestAnimationFrame(tick)
+      }
+      const stopPointer = (e) => { if (active.current?.input === e.pointerId) cancel() }
+      return h('button', {
+        type: 'button', className: 'ab-hold', 'aria-label': '长按 5 秒确认升级', 'aria-describedby': 'ab-hold-tip',
+        onPointerDown: (e) => {
+          if (e.button !== 0 || !e.isPrimary || active.current) return
+          e.currentTarget.setPointerCapture(e.pointerId)
+          start(e.pointerId, e.currentTarget)
+        },
+        onPointerMove: (e) => {
+          if (active.current?.input !== e.pointerId) return
+          // 捕获指针后移出元素也会继续收到移动事件，触屏同样检查边界。
+          const rect = e.currentTarget.getBoundingClientRect()
+          if (!(e.buttons & 1) || e.clientX < rect.left || e.clientX > rect.right || e.clientY < rect.top || e.clientY > rect.bottom) cancel()
+        },
+        onPointerUp: stopPointer, onPointerCancel: stopPointer, onPointerLeave: stopPointer, onLostPointerCapture: stopPointer,
+        onContextMenu: (e) => e.preventDefault(), onBlur: cancel,
+        onKeyDown: (e) => {
+          if (e.key !== ' ' && e.key !== 'Enter') return
+          e.preventDefault()
+          if (!e.repeat && !e.isComposing) start(e.key, e.currentTarget)
+        },
+        onKeyUp: (e) => { if (active.current?.input === e.key) cancel() },
+      },
+      h('span', { className: 'ab-hold-fill', style: { width: (elapsed / duration * 100) + '%' } }),
+      h('span', { className: 'ab-hold-label' },
+        h('svg', { width: 17, height: 17, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2, 'aria-hidden': true },
+          h('rect', { x: 5, y: 10, width: 14, height: 11, rx: 3 }), h('path', { d: 'M8 10V7a4 4 0 0 1 8 0v3M12 14v3' })),
+        elapsed === null ? '长按 5 秒确认升级' : '继续按住 · 还剩 ' + Math.ceil((duration - elapsed) / 1000) + ' 秒'))
+    }
+
     // 每次进入概览重新挂载。仅更新日志使用已读标记，取消升级不影响下一次提示。
     function UpdateNotes({ st, toast, go }) {
       const [upd, setUpd] = useState(null)
@@ -1257,7 +1337,7 @@ body[data-ds-dark-theme] .ab-root,.ab-root.ab-dark{--ab-shadow:0 1px 2px rgba(0,
       const busy = !!progress?.busy
       const polling = busy && !progress.starting
       const [result, setResult] = useState(null)
-      const [prompt, setPrompt] = useState(false)
+      const [prompt, setPrompt] = useState(null)
       const dialog = useRef(null)
       const check = async (force, promptOnUpdate = true) => {
         setUpd(null)
@@ -1270,7 +1350,7 @@ body[data-ds-dark-theme] .ab-root,.ab-root.ab-dark{--ab-shadow:0 1px 2px rgba(0,
           setProgress(r.progress || null)
           if (r.progress?.result && !force) setResult(r.progress.result)
         }
-        setPrompt(Boolean(promptOnUpdate && r.ok && r.newer && !r.progress?.busy && r.progress?.phase !== 'done'))
+        setPrompt(promptOnUpdate && r.ok && r.newer && !r.progress?.busy && r.progress?.phase !== 'done' ? 'review' : null)
       }
       useEffect(() => {
         check(false)
@@ -1325,12 +1405,12 @@ body[data-ds-dark-theme] .ab-root,.ab-root.ab-dark{--ab-shadow:0 1px 2px rgba(0,
         timer = setTimeout(poll, 350)
         return () => { stopped = true; clearTimeout(timer) }
       }, [polling])
-      const apply = async () => {
-        if (!prompt || !upd?.newer || busy) return
-        setPrompt(false)
+      const apply = async (heldMs) => {
+        if (prompt !== 'hold' || !upd?.newer || busy) return
+        setPrompt(null)
         setResult(null)
         setProgress({ phase: 'check', latest: upd.latest, mirrorLabel: upd.mirrorLabel, startedAt: Date.now(), busy: true, starting: true })
-        const r = await post('/update/apply', { confirm: true, version: upd.latest, mirror: upd.mirror, background: true })
+        const r = await post('/update/apply', { confirm: true, heldMs, version: upd.latest, mirror: upd.mirror, background: true })
         if (r.progress?.busy) setProgress(r.progress)
         else finish(r)
       }
@@ -1355,20 +1435,36 @@ body[data-ds-dark-theme] .ab-root,.ab-root.ab-dark{--ab-shadow:0 1px 2px rgba(0,
               h('div', { className: 'ab-update-actions' },
                 result ? retry : null,
                 h('a', { className: 'ab-btn sm', href: upd.tagUrl, target: '_blank', rel: 'noreferrer' }, '查看发布说明'),
-                h(Btn, { small: true, kind: 'primary', onClick: () => setPrompt(true) }, result ? '重试更新' : '立即更新'))),
+                h(Btn, { small: true, kind: 'primary', onClick: () => setPrompt('review') }, result ? '重试更新' : '立即更新'))),
             result ? h('div', { className: 'ab-update-failure', role: 'alert' },
               result.message, result.output ? h('details', null, h('summary', null, '查看错误详情'), h('pre', null, result.output)) : null) : null) : null,
-        prompt && upd ? h('dialog', { className: 'ab-upgrade', ref: dialog, 'aria-labelledby': 'ab-upgrade-title', 'aria-describedby': 'ab-upgrade-risk', onCancel: () => setPrompt(false) },
+        prompt === 'hold' && upd ? h('dialog', { key: 'hold', className: 'ab-upgrade ab-upgrade-final', ref: dialog,
+          'aria-labelledby': 'ab-upgrade-title', 'aria-describedby': 'ab-upgrade-risk', onCancel: () => setPrompt(null) },
+          h('div', { className: 'ab-upgrade-heading' },
+            h('span', { className: 'ab-upgrade-alert', 'aria-hidden': true },
+              h('svg', { width: 26, height: 26, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round' },
+                h('path', { d: 'M10.3 4a2 2 0 0 1 3.4 0l8 14A2 2 0 0 1 20 21H4a2 2 0 0 1-1.7-3zM12 9v4M12 17h.01' }))),
+            h('div', null, h('h2', { id: 'ab-upgrade-title' }, '再次确认升级到 V2'),
+              h('div', { className: 'ab-muted ab-small' }, 'v' + upd.current + ' → ' + version))),
+          h('p', { id: 'ab-upgrade-risk', className: 'ab-upgrade-risk' },
+            h('strong', null, '迁移会丢失部分数据，请先备份。'),
+            '短期状态、日记等不会导入。升级后请选择「备份后迁移」，再核对人格、记忆和人物印象。'),
+          h('p', { id: 'ab-hold-tip', className: 'ab-muted ab-small' },
+            '按住红色按钮 5 秒，填满后立即下载并安装。提前松开或移出按钮，进度会清零。'),
+          h('div', { className: 'ab-flex' },
+            h(Btn, { onClick: () => setPrompt(null) }, '取消'),
+            h(HoldToUpgrade, { onConfirm: apply })))
+        : prompt && upd ? h('dialog', { className: 'ab-upgrade', ref: dialog, 'aria-labelledby': 'ab-upgrade-title', 'aria-describedby': 'ab-upgrade-risk', onCancel: () => setPrompt(null) },
           h('h2', { id: 'ab-upgrade-title' }, '升级到 AuraBot V2？'),
           h('div', { className: 'ab-muted' }, 'v' + upd.current + ' → ' + version),
           h('p', { className: 'ab-note warn', id: 'ab-upgrade-risk' },
             h('strong', null, '这是大版本更新，迁移时会丢失部分数据。'),
             '建议先备份 V1 数据。V2 会尽量保留机器人的人格、长期记忆、人物和群印象，短期状态、日记等不会导入。'),
-          h('p', null, '点击「确定」将通过 ' + upd.mirrorLabel + ' 镜像下载并安装 V2。安装后将自动重载插件并打开新版。请在迁移向导中选择「备份后迁移」，核对人格和目标 QQ 机器人。'),
+          h('p', null, '点击「确定」进入第二步。长按 5 秒确认后，将通过 ' + upd.mirrorLabel + ' 镜像下载并安装 V2。安装后将自动重载插件并打开新版。请在迁移向导中选择「备份后迁移」，核对人格和目标 QQ 机器人。'),
           h('p', null, '点击「取消」将继续使用 V1。V1 仅修复必要的错误，不再新增功能。'),
           h('div', { className: 'ab-flex' },
-            h(Btn, { onClick: () => setPrompt(false) }, '取消'),
-            h(Btn, { kind: 'primary', onClick: apply }, '确定'))) : null)
+            h(Btn, { onClick: () => setPrompt(null) }, '取消'),
+            h(Btn, { kind: 'primary', onClick: () => setPrompt('hold') }, '确定'))) : null)
     }
 
     // 老用户升级后：根目录里攒下的记忆和会话还没认领给哪个人格。认领前所有人格照旧共用这一份

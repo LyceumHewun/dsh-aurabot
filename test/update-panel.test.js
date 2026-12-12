@@ -10,9 +10,16 @@ const release = { ok: true, newer: true, latest: '2.0.0-beta.30', current: '1.3.
 // 单独挂载概览的更新组件，模拟状态、effect 和原生 dialog，不需要 DSH 或浏览器。
 function mount({ get, post, location, clock = Date }) {
   const state = [], effects = []
-  let index, pending, nodes, open = false, timer
+  let index, pending, nodes, open = false, timer, frame, time = 0
+  const events = new EventTarget()
+  const button = {
+    isConnected: true, setPointerCapture() {},
+    getBoundingClientRect: () => ({ left: 0, right: 200, top: 0, bottom: 50 }),
+  }
   const dialog = { showModal() { open = true }, close() { open = false } }
   const renderComponent = component.runInNewContext({
+    window: events, document: events, performance: { now: () => time },
+    requestAnimationFrame: (cb) => { frame = cb; return 1 }, cancelAnimationFrame: () => { frame = null },
     setTimeout: (cb) => { timer = cb }, clearTimeout: () => { timer = null },
     get, post, panelGet: get, location, URL, Date: clock, Fragment: 'fragment', Btn: 'button',
     h(type, props, ...children) {
@@ -22,7 +29,7 @@ function mount({ get, post, location, clock = Date }) {
       nodes.push(node)
       return node
     },
-    useRef: () => ({ current: null }),
+    useRef: (current) => state[index++] ??= { current },
     useState(value) {
       const i = index++
       if (!(i in state)) state[i] = value
@@ -43,18 +50,40 @@ function mount({ get, post, location, clock = Date }) {
       pending = []
       nodes = []
       renderComponent({ st: { version: release.current }, toast() {} })
+      for (const effect of effects.splice(index)) effect?.cleanup?.()
+      state.length = index
       for (const run of pending) run()
       await new Promise((resolve) => setImmediate(resolve))
       return open
     },
     poll: () => timer(),
+    pointer(name, extra = {}) {
+      const props = nodes.find((node) => node.props?.className === 'ab-hold').props
+      props[name]({ currentTarget: button, pointerId: 1, isPrimary: true, button: 0, buttons: 1, clientX: 20, clientY: 10, preventDefault() {}, ...extra })
+    },
+    signal: (name) => events.dispatchEvent(new Event(name)),
+    advance(ms) {
+      time += ms
+      const run = frame
+      frame = null
+      return run?.()
+    },
+    fill: () => nodes.find((node) => node.props?.className === 'ab-hold-fill')?.props.style.width,
     bar: () => nodes.find((n) => n.props?.role === 'progressbar')?.props,
     click: (label) => nodes.find((node) => node.type === 'button' && node.children.includes(label)).props.onClick(),
     text: () => nodes.flatMap((n) => n.children.filter((child) => typeof child === 'string')).join(''),
   }
 }
 
-test('每次进入概览提示大版本风险，取消不更新，立即更新仍需确认，确定才提交安装', async () => {
+async function confirmUpgrade(panel) {
+  await panel.click('确定')
+  assert.equal(await panel.render(), true)
+  assert.match(panel.text(), /再次确认升级到 V2.*丢失部分数据.*长按 5 秒确认升级/)
+  panel.pointer('onPointerDown')
+  await panel.advance(5000)
+}
+
+test('每次进入概览提示大版本风险，取消不更新，立即更新仍需两次确认', async () => {
   const calls = []
   const io = {
     get: async (url) => { assert.equal(url, '/update/check'); return release },
@@ -74,12 +103,76 @@ test('每次进入概览提示大版本风险，取消不更新，立即更新�
       panel.click('立即更新')
       assert.equal(await panel.render(), true)
       assert.deepEqual(calls, [])
-      await panel.click('确定')
+      await confirmUpgrade(panel)
       assert.equal(await panel.render(), false)
       assert.match(panel.text(), /请重启 DSH/)
-      assert.deepEqual(calls, [['/update/apply', { confirm: true, version: release.latest, mirror: release.mirror, background: true }]])
+      assert.deepEqual(calls, [['/update/apply', { confirm: true, heldMs: 5000, version: release.latest, mirror: release.mirror, background: true }]])
     }
   }
+})
+
+test('第一层确定、短按、多次断续按压均不安装，连续按满 5 秒只提交一次', async () => {
+  const calls = []
+  const panel = mount({ get: async () => release, post: async (_, body) => { calls.push(body.heldMs); return { ok: true } } })
+  await panel.render()
+  await panel.render()
+  await panel.click('确定')
+  await panel.render()
+  await panel.advance(6000)
+  assert.deepEqual(calls, [])
+  panel.pointer('onPointerDown', { button: 2 })
+  await panel.advance(5000)
+  panel.pointer('onPointerDown')
+  await panel.advance(2500)
+  await panel.render()
+  assert.equal(panel.fill(), '50%')
+  assert.match(panel.text(), /还剩 3 秒/)
+  panel.pointer('onPointerUp')
+  await panel.render()
+  assert.equal(panel.fill(), '0%')
+  for (const stop of ['onPointerUp', 'onPointerCancel', 'onPointerLeave', 'onLostPointerCapture', 'onPointerMove', 'onBlur', 'blur', 'visibilitychange']) {
+    panel.pointer('onPointerDown')
+    await panel.advance(4999)
+    if (stop.startsWith('on')) panel.pointer(stop, { clientX: 201 })
+    else panel.signal(stop)
+    await panel.advance(5001)
+    assert.deepEqual(calls, [], stop)
+  }
+  panel.pointer('onPointerDown')
+  await panel.advance(4999)
+  assert.deepEqual(calls, [])
+  await panel.advance(1)
+  await panel.advance(5000)
+  assert.deepEqual(calls, [5000])
+})
+
+test('第二层取消会清除长按，重新打开回到第一层，键盘也须连续按满 5 秒', async () => {
+  let calls = 0
+  const panel = mount({ get: async () => release, post: async () => { calls++; return { ok: true } } })
+  await panel.render()
+  await panel.render()
+  panel.click('确定')
+  await panel.render()
+  panel.pointer('onPointerDown')
+  await panel.advance(4800)
+  panel.click('取消')
+  assert.equal(await panel.render(), false)
+  await panel.advance(1000)
+  panel.click('立即更新')
+  await panel.render()
+  assert.equal(panel.fill(), undefined)
+  panel.click('确定')
+  await panel.render()
+  panel.pointer('onKeyDown', { key: 'Enter', repeat: true })
+  await panel.advance(5100)
+  panel.pointer('onKeyDown', { key: ' ' })
+  await panel.advance(3000)
+  panel.pointer('onKeyUp', { key: ' ' })
+  await panel.advance(3000)
+  assert.equal(calls, 0)
+  panel.pointer('onKeyDown', { key: 'Enter' })
+  await panel.advance(5000)
+  assert.equal(calls, 1)
 })
 
 test('镜像失败不弹窗，手动重新检测成功后才提示', async () => {
@@ -109,7 +202,7 @@ test('刷新概览恢复当前进度，展示下载量与依赖数量，成功�
   assert.match(panel.text(), /V2 安装完成/)
 })
 
-test('点击确定后后台轮询，失败时显示重试并折叠错误日志', async () => {
+test('长按确认后后台轮询，失败时显示重试并折叠错误日志', async () => {
   const panel = mount({
     get: async (url) => url === '/update/check' ? release : { ok: true, progress: {
       phase: 'failed', busy: false, result: { ok: false, message: '安装失败', output: 'error detail' },
@@ -118,7 +211,7 @@ test('点击确定后后台轮询，失败时显示重试并折叠错误日志',
   })
   await panel.render()
   await panel.render()
-  await panel.click('确定')
+  await confirmUpgrade(panel)
   assert.equal(await panel.render(), false)
   assert.equal(panel.bar()['aria-label'], '核对版本')
   await panel.poll()
@@ -146,7 +239,7 @@ test('重载时等待 V2 启动，旧进度接口消失后确认目标版本并�
   await panel.render()
   await panel.render()
   assert.match(panel.text(), /自动重载插件/)
-  await panel.click('确定')
+  await confirmUpgrade(panel)
   await panel.render()
   await panel.poll()
   await panel.render()
