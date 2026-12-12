@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createUpdateApplier, installV2, linkInstallOf, selectedMirrors, updatePlan, updateReporter } from '../src/core/update.js'
+import { createUpdateApplier, installV2, reloadAuraBot, linkInstallOf, selectedMirrors, updatePlan, updateReporter } from '../src/core/update.js'
 
 const pkg = { name: 'dsh-aurabot-qq', version: '1.3.2' }
 const plan = { ok: true, newer: true, ...updatePlan({ latest: '2.0.0-beta.30', mirror: selectedMirrors({ mirror: 'ghfast' })[0] }) }
@@ -122,5 +122,44 @@ test('本地 link: 安装保护：读 profile package.json，只认 link: 依赖
     assert.equal(linkInstallOf({ profileDir: dir, packageName: 'dsh-aurabot-qq' }), '', '坏 JSON 不能抛错中断更新')
   } finally {
     rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('仅安装成功后调用宿主串行热重载，重载中保持忙碌，防止重复安装', async () => {
+  const calls = []
+  let installed = false
+  const apply = createUpdateApplier({
+    check: async () => plan,
+    install: async () => ({ ok: installed }),
+    reload: () => reloadAuraBot({
+      runExclusive: async (fn) => { calls.push('lock'); return fn() },
+      reconcileProfile: async (targets) => {
+        calls.push(targets, apply.progress().phase, (await apply(body)).ok)
+        return { pending: [] }
+      },
+    }),
+  })
+  assert.equal((await apply(body)).ok, false)
+  assert.deepEqual(calls, [])
+  installed = true
+  const result = await apply(body)
+  assert.equal(result.reloading, true)
+  assert.doesNotMatch(result.message, /重启 DSH/)
+  assert.deepEqual(calls, ['lock', ['aurabot'], 'reload', false])
+})
+
+test('热重载不支持、要求重启或出错时提示手动生效，保留安装成功状态', async () => {
+  for (const reconcileProfile of [undefined, () => ({ restartReason: 'package-moved' }),
+    () => ({ pending: [{ url: 'file:///profile/node_modules/dsh-aurabot-qq/index.mjs', reason: 'pending' }] }),
+    () => { throw Error('unavailable') }]) {
+    const apply = createUpdateApplier({
+      check: async () => plan,
+      install: async () => ({ ok: true }),
+      reload: () => reloadAuraBot({ runExclusive: (fn) => fn(), reconcileProfile }),
+    })
+    const result = await apply(body)
+    assert.equal(result.ok, true)
+    assert.equal(result.restartRequired, true)
+    assert.match(result.message, /重启 DSH.*备份后迁移/)
   }
 })

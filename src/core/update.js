@@ -233,8 +233,18 @@ export async function installV2({ plan, pkg, manager, profileDir, runCli, report
   return { ok: true }
 }
 
+// V1 → V2 更换了模块入口、预设和前端资源。仅 restart 当前 fiber 会再次执行旧模块。
+export async function reloadAuraBot(hmr) {
+  if (typeof hmr?.runExclusive !== 'function' || typeof hmr?.reconcileProfile !== 'function') {
+    throw Error('当前宿主未启用插件热重载')
+  }
+  const result = await hmr.runExclusive(() => hmr.reconcileProfile(['aurabot']))
+  const pending = result?.pending?.find((m) => m.url?.includes('/dsh-aurabot-qq/'))
+  if (result?.restartReason || pending) throw Error('宿主要求重启（' + (result.restartReason || pending.reason) + '）')
+}
+
 // 后台任务由宿主持有，刷新概览或关闭浏览器不会重复安装。只保留当前任务的最新快照。
-export function createUpdateApplier({ check, install }) {
+export function createUpdateApplier({ check, install, reload, log }) {
   let state = { phase: 'idle', busy: false }
   const report = (patch) => { state = { ...state, ...patch } }
   async function run(body) {
@@ -244,7 +254,17 @@ export function createUpdateApplier({ check, install }) {
     report({ mirrorLabel: plan.mirrorLabel })
     const result = await install(plan, report)
     if (!result.ok) return result
-    return { ok: true, message: '已通过 ' + plan.mirrorLabel + ' 镜像安装 v' + plan.latest + '。请重启 DSH，在 V2 引导中选择「备份后迁移」，再核对人格和记忆。' }
+    const installed = '已通过 ' + plan.mirrorLabel + ' 镜像安装 v' + plan.latest + '。'
+    if (reload) {
+      report({ phase: 'reload' })
+      try {
+        await reload()
+        return { ok: true, reloading: true, message: installed + '正在切换到 V2…' }
+      } catch (error) {
+        log?.warn?.('V2 自动重载失败：' + redact(error.message))
+      }
+    }
+    return { ok: true, restartRequired: true, message: installed + '自动重载不可用，请重启 DSH，在 V2 引导中选择「备份后迁移」。' }
   }
   async function apply(body) {
     if (body?.confirm !== true || typeof body.version !== 'string' || !V2_VERSION.test(body.version) || typeof body.mirror !== 'string' || !body.mirror) return { ok: false, message: '请先确认 V2 大版本升级和数据丢失风险。' }

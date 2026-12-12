@@ -42,7 +42,7 @@ import { FACE_TABLE } from './chat/face-table.js'
 import { dataDir, dshHome, ensureDir } from './core/store.js'
 import { createUsageFx } from './core/usage-fx.js'
 import { initUsage, usageReport, closeUsage } from './core/usage.js'
-import { createUpdateChecker, createUpdateApplier, installV2, changelogSection, hostEnv, resolveMirror, MIRROR_PRESETS } from './core/update.js'
+import { createUpdateChecker, createUpdateApplier, installV2, reloadAuraBot, changelogSection, hostEnv, resolveMirror, MIRROR_PRESETS } from './core/update.js'
 import { parseCommand, runCommand, createMutes, commandList } from './chat/commands.js'
 import { isOwner, groupResponseMode } from './chat/access.js'
 import { changePermissions, changePrivateWhitelist, privatePermissionCatalog } from './chat/permission-policy.js'
@@ -149,7 +149,7 @@ function runUpdate(cmd, args, env, shell, onLine) {
     child.on('close', (code) => {
       clearTimeout(timer)
       finish(code === 0
-        ? { ok: true, message: '更新命令跑完了，重启 DSH 生效', output: out.slice(-4000) }
+        ? { ok: true, message: '更新命令已完成', output: out.slice(-4000) }
         : { ok: false, message: out.includes('ERR_PNPM_IGNORED_BUILDS')
           ? '依赖的构建脚本被拦截，请检查 DSH 的插件安装配置。'
           : 'DSH 安装未完成（退出码 ' + code + '），请检查错误详情后重试。', output: out.trim() })
@@ -2189,6 +2189,11 @@ export function apply(ctx) {
   const checkUpdate = createUpdateChecker({ pkg: PKG, log, env: updateEnv, settings: () => getConfig().update })
   const applyUpdate = createUpdateApplier({
     check: checkUpdate,
+    log,
+    reload: async () => {
+      await reloadAuraBot(ctx.get?.('hmr', false))
+      if (!unloaded) throw Error('宿主仍在运行 V1')
+    },
     install: (plan, report) => installV2({
       plan, report, pkg: PKG, profileDir: profile?.dir || process.env.DSH_PROFILE_DIR || join(dshHome(), 'profiles', updateEnv.profile),
       manager: ctx.get?.('pluginManager', false),

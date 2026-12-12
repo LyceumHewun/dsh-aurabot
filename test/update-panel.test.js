@@ -8,13 +8,13 @@ const component = new Script(source.slice(source.indexOf('    function UpdateIco
 const release = { ok: true, newer: true, latest: '2.0.0-beta.30', current: '1.3.2', mirror: 'https://gh-proxy.com/', mirrorLabel: 'GH Proxy' }
 
 // 单独挂载概览的更新组件，模拟状态、effect 和原生 dialog，不需要 DSH 或浏览器。
-function mount({ get, post }) {
+function mount({ get, post, location, clock = Date }) {
   const state = [], effects = []
   let index, pending, nodes, open = false, timer
   const dialog = { showModal() { open = true }, close() { open = false } }
   const renderComponent = component.runInNewContext({
     setTimeout: (cb) => { timer = cb }, clearTimeout: () => { timer = null },
-    get, post, Fragment: 'fragment', Btn: 'button',
+    get, post, panelGet: get, location, URL, Date: clock, Fragment: 'fragment', Btn: 'button',
     h(type, props, ...children) {
       if (typeof type === 'function') return type(props || {})
       if (type === 'dialog') props.ref.current = dialog
@@ -126,4 +126,57 @@ test('点击确定后后台轮询，失败时显示重试并折叠错误日志',
   assert.match(panel.text(), /重试更新.*查看错误详情/)
   panel.click('重试更新')
   assert.equal(await panel.render(), true)
+})
+
+test('重载时等待 V2 启动，旧进度接口消失后确认目标版本并打开新版概览', async () => {
+  const progress = { phase: 'install', busy: true, latest: release.latest, startedAt: Date.now() }
+  const navigations = []
+  const location = { href: 'http://localhost/?panel=aurabot&aurabotTab=settings#test', replace: (href) => navigations.push(href) }
+  let boot = { ok: true, version: release.current, bootId: 'v1' }
+  const panel = mount({
+    location,
+    get: async (url) => {
+      if (url === '/update/check') return release
+      if (url === '/panel/bootstrap') return boot
+      assert.equal(url, '/update/progress')
+      return boot.ok && boot.version === release.current ? { ok: true, progress: { ...progress, phase: 'reload' } } : { ok: false, moduleOff: true }
+    },
+    post: async () => ({ ok: true, progress }),
+  })
+  await panel.render()
+  await panel.render()
+  assert.match(panel.text(), /自动重载插件/)
+  await panel.click('确定')
+  await panel.render()
+  await panel.poll()
+  await panel.render()
+  assert.equal(panel.bar()['aria-label'], '加载新版')
+  boot = { ok: false, code: 'BOOTSTRAPPING' }
+  await panel.poll()
+  await panel.render()
+  assert.match(panel.text(), /等待 V2 就绪/)
+  boot = { ok: true, version: '2.0.0-beta.29', bootId: 'other' }
+  await panel.poll()
+  assert.deepEqual(navigations, [])
+  boot = { ok: true, version: release.latest, bootId: 'new' }
+  await panel.poll()
+  assert.deepEqual(navigations, ['http://localhost/?panel=aurabot&aurabotTab=overview&aurabotBoot=new#test'])
+})
+
+test('切回概览时可继续等待新版，同一实例不会循环刷新，超时不重复安装', async () => {
+  let now = 100
+  const progress = { phase: 'done', busy: false, latest: release.latest, startedAt: now, result: { ok: true, reloading: true } }
+  const panel = mount({
+    clock: { now: () => now },
+    location: { href: 'http://localhost/?aurabotBoot=same', replace: () => assert.fail('重复刷新') },
+    get: async (url) => url === '/panel/bootstrap' ? { ok: true, version: release.latest, bootId: 'same' } : { ok: true, progress },
+  })
+  await panel.render()
+  assert.equal(await panel.render(), false)
+  await panel.poll()
+  now += 61000
+  await panel.poll()
+  await panel.render()
+  assert.match(panel.text(), /无法确认 V2.*刷新页面/)
+  assert.doesNotMatch(panel.text(), /重试更新/)
 })

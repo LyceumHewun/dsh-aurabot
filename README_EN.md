@@ -94,7 +94,7 @@ Restart DSH; **Aurabot** appears in the sidebar under *Automation*.
 
 V1 receives essential bug fixes only. Overview prompts you on each visit when a V2 release, including a preview, is available. Cancel to stay on V1.
 
-**Some data will be lost during migration.** Back up V1 before confirming. The installer uses the GitHub mirror that detected the release. Restart DSH and choose **Back up and migrate** in V2. Check the selected persona, QQ bot, memories and impressions. Short-term state and diaries are excluded.
+**Some data will be lost during migration.** Back up V1 before confirming. The installer uses the GitHub mirror that detected the release. AuraBot reloads automatically after installation. Choose **Back up and migrate** in V2. Check the selected persona, QQ bot, memories and impressions. Short-term state and diaries are excluded.
 
 ## 🧩 Module system
 

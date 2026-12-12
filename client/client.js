@@ -1206,9 +1206,21 @@ body[data-ds-dark-theme] .ab-root,.ab-root.ab-dark{--ab-shadow:0 1px 2px rgba(0,
           h('path', { d: done ? 'M5 12l4 4L19 6' : 'M12 3v12m-5-5 5 5 5-5M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3' })))
     }
 
+    // 重载后旧进度路由会消失。确认新版已响应，再让 DSH 加载新版本的客户端资源。
+    function openV2(boot) {
+      const url = new URL(location.href)
+      // 即使宿主仍返回旧前端，也不要对同一个实例循环刷新。
+      if (url.searchParams.get('aurabotBoot') === boot.bootId) return false
+      url.searchParams.set('aurabotBoot', boot.bootId)
+      url.searchParams.set('aurabotTab', 'overview')
+      try { localStorage.setItem('aurabot.tab', 'overview') } catch {}
+      location.replace(url.href)
+      return true
+    }
+
     function UpdateProgress({ progress: p }) {
-      const steps = ['核对版本', '下载安装包', '安装依赖', '验证结果']
-      const step = ['check', 'download', 'install', 'verify'].indexOf(p.phase)
+      const steps = ['核对版本', '下载安装包', '安装依赖', '加载新版']
+      const step = p.phase === 'reload' ? 3 : ['check', 'download', 'install', 'verify'].indexOf(p.phase)
       const mb = (n) => (n / 1048576).toFixed(1)
       const seconds = Math.max(0, Math.floor((Date.now() - p.startedAt) / 1000))
       const percent = step === 1 && p.total > 0 ? Math.min(100, Math.floor(p.received * 100 / p.total)) : null
@@ -1217,6 +1229,7 @@ body[data-ds-dark-theme] .ab-root,.ab-root.ab-dark{--ab-shadow:0 1px 2px rgba(0,
         ? mb(p.received) + (p.total ? ' / ' + mb(p.total) : '') + ' MiB'
         : step === 2 && p.packages ? '已安装 ' + p.added + ' / ' + p.packages + ' 个依赖'
         : step === 2 && p.resolved ? '已解析 ' + p.resolved + ' 个依赖'
+        : p.phase === 'reload' ? '正在重载 AuraBot，等待 V2 就绪…'
         : ['正在核对版本与镜像', '正在连接下载镜像', '正在准备依赖', '正在核对安装文件'][step]
       return h('div', { className: 'ab-update' },
         h('div', { className: 'ab-update-head' },
@@ -1251,8 +1264,12 @@ body[data-ds-dark-theme] .ab-root,.ab-root.ab-dark{--ab-shadow:0 1px 2px rgba(0,
         setResult(null)
         const r = await get('/update/check' + (force ? '?force=1' : ''))
         setUpd(r)
-        setProgress(r.progress || null)
-        if (r.progress?.result && !force) setResult(r.progress.result)
+        if (r.progress?.result?.reloading) {
+          setProgress({ ...r.progress, busy: true, phase: 'reload' })
+        } else {
+          setProgress(r.progress || null)
+          if (r.progress?.result && !force) setResult(r.progress.result)
+        }
         setPrompt(Boolean(promptOnUpdate && r.ok && r.newer && !r.progress?.busy && r.progress?.phase !== 'done'))
       }
       useEffect(() => {
@@ -1272,22 +1289,38 @@ body[data-ds-dark-theme] .ab-root,.ab-root.ab-dark{--ab-shadow:0 1px 2px rgba(0,
       const finish = (r) => {
         setProgress(null)
         setResult(r)
-        toast(r.message || (r.ok ? '已安装 V2，请重启 DSH' : '更新失败'), r.ok ? 'ok' : 'err')
+        toast(r.message || (r.ok ? 'V2 安装完成' : '更新失败'), r.ok ? 'ok' : 'err')
       }
       useEffect(() => {
         if (!polling) return
-        let stopped = false, timer
+        let stopped = false, timer, waitingSince
         const poll = async () => {
-          const r = await get('/update/progress')
+          const { progress: next } = await panelGet('/update/progress')
           if (stopped) return
-          if (r.progress?.result) {
-            if (!r.progress.result.ok && !upd?.newer) await check(false, false)
-            if (!stopped) finish(r.progress.result)
+          if (!next || next.phase === 'reload' || next.result?.reloading) {
+            waitingSince ??= Date.now()
+            if (next) setProgress({ ...next, busy: true, phase: 'reload' })
+            const boot = await panelGet('/panel/bootstrap')
+            if (stopped) return
+            if (boot.ok && boot.bootId && boot.version === progress.latest && openV2(boot)) return
+            if (Date.now() - waitingSince >= 60000) {
+              finish({ ok: false, unknown: true, message: '暂时无法确认 V2 是否已启动。请刷新页面查看当前版本，若仍是 V1，请重启 DSH 后核对。' })
+              return
+            }
+            if (!next) setProgress((prev) => boot.code === 'BOOTSTRAPPING' || prev.phase === 'reload'
+              ? { ...prev, phase: 'reload', disconnected: false } : { ...prev, disconnected: true })
+            timer = setTimeout(poll, 800)
             return
           }
-          if (r.progress?.phase === 'idle') return check(false)
-          setProgress((previous) => r.progress || { ...previous, disconnected: true })
-          timer = setTimeout(poll, r.ok ? 400 : 1600)
+          waitingSince = undefined
+          if (next.result) {
+            if (!next.result.ok && !upd?.newer) await check(false, false)
+            if (!stopped) finish(next.result)
+            return
+          }
+          if (next.phase === 'idle') return check(false)
+          setProgress(next)
+          timer = setTimeout(poll, 400)
         }
         timer = setTimeout(poll, 350)
         return () => { stopped = true; clearTimeout(timer) }
@@ -1310,6 +1343,8 @@ body[data-ds-dark-theme] .ab-root,.ab-root.ab-dark{--ab-shadow:0 1px 2px rgba(0,
         busy ? h(UpdateProgress, { progress })
           : !upd ? h('div', { className: 'ab-small ab-muted', role: 'status' }, '正在通过 GitHub 镜像检测 V2 更新…')
           : !upd.ok ? h('div', { className: 'ab-note warn ab-flex' }, upd.message, retry, h(Btn, { small: true, onClick: () => go('security') }, '设置镜像'))
+          : result?.unknown ? h('div', { className: 'ab-note warn ab-flex', role: 'alert' }, result.message,
+            h(Btn, { small: true, onClick: () => location.reload() }, '刷新页面'))
           : result?.ok ? h('div', { className: 'ab-update done ab-update-head', role: 'status' },
             h(UpdateIcon, { done: true }), h('div', null, h('div', { className: 'ab-update-title' }, 'V2 安装完成'),
               h('div', { className: 'ab-update-meta' }, result.message)))
@@ -1329,7 +1364,7 @@ body[data-ds-dark-theme] .ab-root,.ab-root.ab-dark{--ab-shadow:0 1px 2px rgba(0,
           h('p', { className: 'ab-note warn', id: 'ab-upgrade-risk' },
             h('strong', null, '这是大版本更新，迁移时会丢失部分数据。'),
             '建议先备份 V1 数据。V2 会尽量保留机器人的人格、长期记忆、人物和群印象，短期状态、日记等不会导入。'),
-          h('p', null, '点击「确定」将通过 ' + upd.mirrorLabel + ' 镜像下载并安装 V2。重启 DSH 后，请在迁移向导中选择「备份后迁移」，核对人格和目标 QQ 机器人。'),
+          h('p', null, '点击「确定」将通过 ' + upd.mirrorLabel + ' 镜像下载并安装 V2。安装后将自动重载插件并打开新版。请在迁移向导中选择「备份后迁移」，核对人格和目标 QQ 机器人。'),
           h('p', null, '点击「取消」将继续使用 V1。V1 仅修复必要的错误，不再新增功能。'),
           h('div', { className: 'ab-flex' },
             h(Btn, { onClick: () => setPrompt(false) }, '取消'),
@@ -10357,6 +10392,11 @@ body[data-ds-dark-theme] .ab-root,.ab-root.ab-dark{--ab-shadow:0 1px 2px rgba(0,
             if ((r && r.code) === 'AUTH') return // 权限受限：自动重试没有意义，等用户/管理员处理
             delay = Math.min(delay * 2, 15000)
             timer = setTimeout(attempt, delay)
+            return
+          }
+          // 用户可能在更新时离开概览，此时由根轮询接管切换。
+          if (r.bootId && /^2\./.test(r.version)) {
+            if (!openV2(r)) setBootErr({ code: 'STALE', message: 'V2 已启动，请强制刷新页面以加载新版界面。' })
             return
           }
           bootRef.current = r
