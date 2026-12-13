@@ -30,9 +30,31 @@ test('V1 正式版能看到 V2 预览版，清单和可安装包均来自指定�
   })
   const r = await check()
   assert.equal(r.newer, true)
+  assert.equal(r.autoPrompt, false)
   assert.equal(r.latest, latest)
   assert.equal(r.installUrl, 'https://gh-proxy.com/' + asset)
   assert.deepEqual(calls, ['https://gh-proxy.com/' + manifest, r.installUrl])
+})
+
+test('V2 始终允许手动升级，只有从 2.0.1 起的正式版会主动弹窗', async () => {
+  for (const [version, autoPrompt] of [
+    ['2.0.0-beta.34', false], ['2.0.0', false], ['2.0.1-rc.1', false],
+    ['2.0.1', true], ['2.0.2', true], ['2.1.0-alpha.1', false],
+    ['2.1.0-beta.1', false], ['2.10.0', true],
+  ]) {
+    const check = createUpdateChecker({
+      pkg, settings: () => ({ mirror: 'ghfast' }),
+      fetchImpl: async (url) => url.endsWith('.tgz') ? archive() : Response.json({ ...pkg, version }),
+    })
+    const result = await check()
+    assert.equal(result.newer, true, version)
+    assert.equal(result.autoPrompt, autoPrompt, version)
+    assert.equal(result.latest, version)
+    const confirmed = await check({ force: true, confirmedMirror: result.mirror })
+    assert.equal(confirmed.newer, true)
+    assert.equal(confirmed.autoPrompt, autoPrompt)
+    assert.equal(confirmed.installUrl, result.installUrl)
+  }
 })
 
 test('并行检测只接受同时通过清单和包检查的镜像，取消未完成的请求', async () => {

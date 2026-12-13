@@ -11,6 +11,7 @@ const PLATFORM_LABEL = { win32: 'Windows', darwin: 'macOS', linux: 'Linux' }
 const REPO = 'aureth-labs/dsh-aurabot'
 const MANIFEST = 'https://raw.githubusercontent.com/' + REPO + '/v2/package.json'
 const V2_VERSION = /^2\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/
+const FIRST_V2_AUTO_PROMPT = '2.0.1'
 
 /** 比较 x.y.z、x.y.z-beta.n、x.y.z-rc.n：a > b 返回正数；同一版本号里 beta < rc < 正式版。 */
 export function compareVersions(a, b) {
@@ -202,7 +203,9 @@ export function createUpdateChecker({ pkg, log, env = hostEnv(), fetchImpl = fet
         try { return await Promise.any(eligible.map((item) => probe(item, fetchImpl, signal))) }
         catch (error) { throw error.errors.find(transient) || error.errors[0] }
       }, report)
-      return { ok: true, current: pkg.version, newer: compareVersions(plan.latest, pkg.version) > 0, ...plan }
+      const newer = compareVersions(plan.latest, pkg.version) > 0
+      const autoPrompt = newer && !plan.latest.includes('-') && compareVersions(plan.latest, FIRST_V2_AUTO_PROMPT) >= 0
+      return { ok: true, current: pkg.version, newer, autoPrompt, ...plan }
     } catch (error) {
       log?.debug?.('V2 镜像检查失败', error.message)
       return { ok: false, message: '无法通过所选 GitHub 镜像读取 V2 版本或安装包，请稍后重试或在「安全防护」更换镜像。' }

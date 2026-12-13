@@ -92,7 +92,7 @@ Restart DSH; **Aurabot** appears in the sidebar under *Automation*.
 
 ### 3. Upgrade
 
-V1 receives essential bug fixes only. Overview prompts you on each visit when a V2 release, including a preview, is available. Cancel to stay on V1.
+V1 receives essential bug fixes only. V2 previews appear on the Overview page without opening a dialog. Select the version title or update button to review the preview and rollback options. Only stable V2 releases starting with **2.0.1** open the upgrade dialog automatically.
 
 **Some data will be lost during migration.** Back up V1 before confirming. Review the second warning and hold the red button for 5 seconds to start the download from the same GitHub mirror. AuraBot reloads automatically after installation. Choose **Back up and migrate** in V2. Check the selected persona, QQ bot, memories and impressions. Short-term state and diaries are excluded.
 
