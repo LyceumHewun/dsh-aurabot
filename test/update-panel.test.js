@@ -5,7 +5,8 @@ import { Script } from 'node:vm'
 
 const source = readFileSync(new URL('../client/client.js', import.meta.url), 'utf8')
 const component = new Script(source.slice(source.indexOf('    function UpdateIcon('), source.indexOf('    // 老用户升级后')) + '\nUpdateNotes')
-const release = { ok: true, newer: true, latest: '2.0.0-beta.30', current: '1.3.2', mirror: 'https://gh-proxy.com/', mirrorLabel: 'GH Proxy' }
+const release = { ok: true, newer: true, autoPrompt: true, latest: '2.0.1', current: '1.3.2', mirror: 'https://gh-proxy.com/', mirrorLabel: 'GH Proxy' }
+const preview = { ...release, latest: '2.0.0-beta.34', autoPrompt: false }
 
 // 单独挂载概览的更新组件，模拟状态、effect 和原生 dialog，不需要 DSH 或浏览器。
 function mount({ get, post, location, clock = Date }) {
@@ -83,7 +84,41 @@ async function confirmUpgrade(panel) {
   await panel.advance(5000)
 }
 
-test('每次进入概览提示大版本风险，取消不更新，立即更新仍需两次确认', async () => {
+test('测试版在概览可见，点击标题或立即更新才提示测试阶段、回退方式和数据风险', async () => {
+  const calls = []
+  const panel = mount({
+    get: async () => preview,
+    post: async (_, body) => { calls.push(body.version); return { ok: true } },
+  })
+  await panel.render()
+  assert.equal(await panel.render(), false)
+  const title = '发现 AuraBot v' + preview.latest + '（测试版）'
+  assert.ok(panel.text().includes(title))
+  assert.match(panel.text(), /立即更新/)
+  assert.doesNotMatch(panel.text(), /测试阶段|回退到 V1/)
+  panel.click(title)
+  assert.equal(await panel.render(), true)
+  assert.match(panel.text(), /测试阶段.*尚未正式发布.*现在升级体验/)
+  assert.match(panel.text(), /全局设置.*回退到 V1 版本.*不会同步.*无法通过回退恢复/)
+  panel.click('取消')
+  assert.equal(await panel.render(), false)
+  panel.click('立即更新')
+  assert.equal(await panel.render(), true)
+  assert.deepEqual(calls, [])
+  await confirmUpgrade(panel)
+  assert.deepEqual(calls, [preview.latest])
+})
+
+test('手动重新检测到测试版后仍只显示升级入口', async () => {
+  const panel = mount({ get: async (url) => url.endsWith('?force=1') ? preview : { ok: false, message: '镜像不可用' } })
+  await panel.render()
+  await panel.render()
+  await panel.click('重新检测')
+  assert.equal(await panel.render(), false)
+  assert.match(panel.text(), /测试版.*立即更新/)
+})
+
+test('正式版每次进入概览提示大版本风险，取消不更新，立即更新仍需两次确认', async () => {
   const calls = []
   const io = {
     get: async (url) => { assert.equal(url, '/update/check'); return release },
@@ -94,7 +129,7 @@ test('每次进入概览提示大版本风险，取消不更新，立即更新�
     await panel.render()
     assert.equal(await panel.render(), true)
     assert.match(panel.text(), /大版本更新.*丢失部分数据.*人格.*记忆.*印象.*备份后迁移.*V1 仅修复必要的错误，不再新增功能/)
-    assert.match(panel.text(), /测试版/)
+    assert.doesNotMatch(panel.text(), /测试版|测试阶段/)
     panel.click('取消')
     assert.equal(await panel.render(), false)
     assert.equal(await panel.render(), false)

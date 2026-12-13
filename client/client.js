@@ -377,6 +377,8 @@ body[data-ds-dark-theme] .ab-root,.ab-root.ab-dark{--ab-deep:#9cc4f5;--ab-sea:#6
 .ab-update .ab-update-icon{display:grid;place-items:center;flex:none;width:36px;height:36px;border-radius:12px;background:var(--ab-foam-2);color:var(--ab-sea)}
 .ab-update-head{display:flex;align-items:center;flex-wrap:wrap;gap:10px 12px}
 .ab-update-title{font-size:14px;line-height:1.5;font-weight:650}
+.ab-update-review{border:0;background:none;color:inherit;font-family:inherit;text-align:left;padding:0;cursor:pointer}
+.ab-update-review:hover,.ab-update-review:focus-visible{color:var(--ab-sea);text-decoration:underline}
 .ab-update-meta{color:var(--ab-sub);font-size:12px;line-height:1.6}
 .ab-update-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-left:auto}
 .ab-update-meter{margin-left:auto;text-align:right;color:var(--ab-deep);font-variant-numeric:tabular-nums}
@@ -1365,7 +1367,7 @@ body[data-ds-dark-theme] .ab-root,.ab-root.ab-dark{--ab-shadow:0 1px 2px rgba(0,
           setProgress(r.progress || null)
           if (r.progress?.result && !force) setResult(r.progress.result)
         }
-        setPrompt(promptOnUpdate && r.ok && r.newer && !r.progress?.busy && r.progress?.phase !== 'done' ? 'review' : null)
+        setPrompt(promptOnUpdate && r.ok && r.newer && r.autoPrompt && !r.progress?.busy && r.progress?.phase !== 'done' ? 'review' : null)
       }
       useEffect(() => {
         check(false)
@@ -1430,7 +1432,9 @@ body[data-ds-dark-theme] .ab-root,.ab-root.ab-dark{--ab-shadow:0 1px 2px rgba(0,
         else finish(r)
       }
       const retry = h(Btn, { small: true, onClick: () => check(true) }, '重新检测')
-      const version = upd?.latest && 'v' + upd.latest + (upd.latest.includes('-') ? '（测试版）' : '')
+      const preview = upd?.latest?.includes('-')
+      const version = upd?.latest && 'v' + upd.latest + (preview ? '（测试版）' : '')
+      const review = () => setPrompt('review')
       return h(Fragment, null,
         notes ? h('div', { className: 'ab-note' },
           h('div', { className: 'ab-flex' }, h('b', null, '已更新到 v' + st.version), h('div', { className: 'ab-spacer' }), h(Btn, { small: true, kind: 'ghost', onClick: dismiss }, '知道了')),
@@ -1445,12 +1449,12 @@ body[data-ds-dark-theme] .ab-root,.ab-root.ab-dark{--ab-shadow:0 1px 2px rgba(0,
               h('div', { className: 'ab-update-meta' }, result.message)))
           : upd.newer ? h('div', { className: 'ab-update' },
             h('div', { className: 'ab-update-head' }, h(UpdateIcon),
-              h('div', null, h('div', { className: 'ab-update-title' }, '发现 AuraBot ' + version),
+              h('div', null, h('button', { type: 'button', className: 'ab-update-title ab-update-review', 'aria-haspopup': 'dialog', onClick: review }, '发现 AuraBot ' + version),
                 h('div', { className: 'ab-update-meta' }, '当前 v' + upd.current + '　GitHub 镜像 · ' + upd.mirrorLabel)),
               h('div', { className: 'ab-update-actions' },
                 result ? retry : null,
                 h('a', { className: 'ab-btn sm', href: upd.tagUrl, target: '_blank', rel: 'noreferrer' }, '查看发布说明'),
-                h(Btn, { small: true, kind: 'primary', onClick: () => setPrompt('review') }, result ? '重试更新' : '立即更新'))),
+                h(Btn, { small: true, kind: 'primary', onClick: review }, result ? '重试更新' : '立即更新'))),
             result ? h('div', { className: 'ab-update-failure', role: 'alert' },
               result.message, result.output ? h('details', null, h('summary', null, '查看错误详情'), h('pre', null, result.output)) : null) : null) : null,
         prompt === 'hold' && upd ? h('dialog', { key: 'hold', className: 'ab-upgrade ab-upgrade-final', ref: dialog,
@@ -1472,6 +1476,10 @@ body[data-ds-dark-theme] .ab-root,.ab-root.ab-dark{--ab-shadow:0 1px 2px rgba(0,
         : prompt && upd ? h('dialog', { className: 'ab-upgrade', ref: dialog, 'aria-labelledby': 'ab-upgrade-title', 'aria-describedby': 'ab-upgrade-risk', onCancel: () => setPrompt(null) },
           h('h2', { id: 'ab-upgrade-title' }, '升级到 AuraBot V2？'),
           h('div', { className: 'ab-muted' }, 'v' + upd.current + ' → ' + version),
+          preview ? h('p', { className: 'ab-note' },
+            h('strong', null, '当前 V2 版本仍处于测试阶段，尚未正式发布。'),
+            '你可以现在升级体验，也可以等正式版发布后再升级。') : null,
+          h('p', null, '升级后可在 V2「全局设置」底部选择「回退到 V1 版本」，重新安装 V1 最新正式版。V2 新增的记忆和设置不会同步到 V1，已清除的 V1 数据也无法通过回退恢复。'),
           h('p', { className: 'ab-note warn', id: 'ab-upgrade-risk' },
             h('strong', null, '这是大版本更新，迁移时会丢失部分数据。'),
             '建议先备份 V1 数据。V2 会尽量保留机器人的人格、长期记忆、人物和群印象，短期状态、日记等不会导入。'),
@@ -10108,7 +10116,7 @@ body[data-ds-dark-theme] .ab-root,.ab-root.ab-dark{--ab-shadow:0 1px 2px rgba(0,
       const f = useField(draft, setDraft)
       const mode = (draft.security && draft.security.ssrfMode) || 'strict'
       return h('div', { className: 'ab-grid' },
-        h(Card, { title: 'GitHub 更新镜像', desc: '概览会提示 V2 大版本更新（含测试版）。检测和安装均使用所选镜像，失败时不会回退直连。' },
+        h(Card, { title: 'GitHub 更新镜像', desc: '概览可手动升级到 V2 测试版。仅 V2.0.1 及以上正式版会自动弹窗。检测和安装均使用所选镜像，失败时不会回退直连。' },
           h(UpdateMirrorRow, { draft, setDraft })),
         h(Card, { title: '危险命令确认', right: f.sw('security.dangerConfirm'), desc: '打开后，ta在私聊里要执行终端危险命令（删根目录、格式化、关机、下载后直接执行等）之前，会先发 QQ 私聊问你；你回复「确认」才执行，回复「取消」或 60 秒没回就拦下。默认开；只拦真正致命的命令，普通删除/构建/改文件不受影响。' }),
         h(Card, { title: 'SSRF 防护', desc: '限制 ta 下载图片、语音时能访问哪些地址 —— 防止有人用一条链接诱导 ta 去访问你电脑或内网里的服务（路由器管理页、云服务器的 169.254.169.254、本机端口之类）。' },
