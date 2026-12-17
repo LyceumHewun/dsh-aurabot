@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
+import { writeFileSync } from 'node:fs'
 import { BUILTINS } from '../../packages/index.ts'
 import { apply } from '../../packages/modules/gif-to-grid/index.ts'
 import {
@@ -47,6 +48,44 @@ test('gif-to-grid：静止长段自动合并为 1 帧，高变化动作按时间
   assert.deepEqual(computeGridLayout(4), { cols: 2, rows: 2 })
   assert.deepEqual(computeGridLayout(6), { cols: 3, rows: 2 })
   assert.deepEqual(computeGridLayout(9), { cols: 3, rows: 3 })
+})
+
+for (const legacy of [false, true]) {
+  test('GIF 抽帧与拼图共用同步模式：' + (legacy ? '旧版只回退一次' : '新版不传 vsync'), async () => {
+    const calls = []
+    const grid = await gifBufferToGrid(Buffer.from('GIF89a'), {
+      runFfmpeg: async args => {
+        const modern = args.includes('-fps_mode')
+        calls.push(modern ? 'new' : 'old')
+        assert.notEqual(modern, args.includes('-vsync'))
+        const i = args.indexOf(modern ? '-fps_mode' : '-vsync')
+        assert.ok(i > args.indexOf('-i'))
+        assert.equal(args[i + 1], modern ? 'passthrough' : '0')
+        if (legacy && modern) throw Object.assign(new Error('exit 1'), {
+          stderr: Buffer.from("Unrecognized option 'fps_mode'.\nError splitting the argument list: Option not found"),
+        })
+        if (!legacy && !modern) throw Error("Unrecognized option 'vsync'.")
+        if (args.at(-1) === 'pipe:1') {
+          const stdout = Buffer.concat([Buffer.alloc(4096), Buffer.alloc(4096, 255)])
+          return { stdout, stderr: Buffer.alloc(0) }
+        }
+        assert.match(args[args.indexOf('-vf') + 1], /tile=2x1/)
+        writeFileSync(args.at(-1), Buffer.from([0xff, 0xd8]))
+        return { stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) }
+      },
+    })
+    assert.deepEqual(grid.selectedIndices, [0, 1])
+    assert.deepEqual(calls, legacy ? ['new', 'old', 'old'] : ['new', 'new'])
+  })
+}
+
+test('GIF 解码失败不能误判为旧版 FFmpeg 并重复执行', async () => {
+  let calls = 0
+  const error = Error('ffmpeg -fps_mode passthrough: Invalid data found when processing input')
+  await assert.rejects(gifBufferToGrid(Buffer.from('GIF89a'), {
+    runFfmpeg: async () => { calls++; throw error },
+  }), error)
+  assert.equal(calls, 1)
 })
 
 test('gif-to-grid：真实 ffmpeg 将多帧 GIF 转为 ≤1MB 静态宫格 JPEG，并注册 aura-tool-gif_to_grid', async (t) => {

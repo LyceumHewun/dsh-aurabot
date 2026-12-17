@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 export type Crop = { left: number; top: number; width: number; height: number }
-type ShrinkImageOptions = { timeoutMs?: number; crop?: Crop }
+type ShrinkImageOptions = { timeoutMs?: number; crop?: Crop; png?: boolean }
 
 const resourcesPathOf = (): string =>
   (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath || ''
@@ -62,7 +62,7 @@ export function shrinkImage(
   buf,
   maxSide,
   ffmpeg,
-  { timeoutMs = 30000, crop }: ShrinkImageOptions = {},
+  { timeoutMs = 30000, crop, png = false }: ShrinkImageOptions = {},
 ) {
   if (!ffmpeg) return Promise.resolve(null)
   return new Promise<Buffer | null>((resolve) => {
@@ -82,6 +82,7 @@ export function shrinkImage(
           '-loglevel',
           'error',
           '-nostdin',
+          ...(png ? ['-f', 'gif'] : []),
           '-i',
           'pipe:0',
           '-vf',
@@ -98,7 +99,7 @@ export function shrinkImage(
           '-f',
           'image2',
           '-c:v',
-          'mjpeg',
+          png ? 'png' : 'mjpeg',
           'pipe:1',
         ],
         { windowsHide: true },

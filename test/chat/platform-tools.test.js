@@ -86,10 +86,10 @@ test('同一长会话的角色变化会更新同名工具参数，移除权限�
 
 test('DSH 长会话在请求冻结前注册工具，仅续用历史请求头中的旧名称', async () => {
   const current = {
-    name: 'save_sticker',
-    legacyTools: [{ name: 'collect_sticker', execute: () => 'ok' }],
+    name: 'aura-tool-save_sticker',
+    legacyTools: [{ name: 'aura-tool-collect_sticker', execute: () => 'ok' }],
   }
-  for (const history of [undefined, { tools: [{ name: 'collect_sticker' }] }]) {
+  for (const history of [undefined, { tools: [{ name: 'aura-tool-collect_sticker' }] }]) {
     const registry = new Map(),
       listeners = new Map()
     const bindings = createSessionBindings({
@@ -105,6 +105,7 @@ test('DSH 长会话在请求冻结前注册工具，仅续用历史请求头中�
       session: { id: 'sandbox', requestHeader: () => history },
       ctx: {
         tools: {
+          restrict: () => () => {},
           register(tool) {
             registry.set(tool.name, tool)
             return () => registry.delete(tool.name)
@@ -126,9 +127,9 @@ test('DSH 长会话在请求冻结前注册工具，仅续用历史请求头中�
     if (stream) await stream(request, () => Promise.resolve())
     assert.deepEqual(
       request.tools.map((tool) => tool.name),
-      history ? ['save_sticker', 'collect_sticker'] : ['save_sticker'],
+      history ? ['aura-tool-save_sticker', 'aura-tool-collect_sticker'] : ['aura-tool-save_sticker'],
     )
-    if (history) assert.equal(await registry.get('collect_sticker').execute({}), 'ok')
+    if (history) assert.equal(await registry.get('aura-tool-collect_sticker').execute({}), 'ok')
     bindings.dispose()
     assert.equal(registry.size, 0)
   }

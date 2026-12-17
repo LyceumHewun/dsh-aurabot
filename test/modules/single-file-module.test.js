@@ -175,6 +175,11 @@ test('脚本市场：列出、校验下载、安装与卸载单文件 .js 脚本
     assert.equal(afterInstall.scripts[0].managed, true)
     assert.equal(afterInstall.scripts[0].update, false)
 
+    writeFileSync(join(root, 'modules', 'ping.js'), 'export function apply() { return 123 }')
+    const changed = (await community.listMarketScriptsInfo()).scripts[0]
+    assert.equal(changed.modified, true)
+    assert.equal(changed.update, false)
+    assert.match((await community.installScript('ping', sha256, sha256)).message, /本地脚本已修改/)
     const removed = await community.removeScript('ping', { purge: true })
     assert.equal(removed.ok, true, removed.message)
     assert.equal(existsSync(join(root, 'modules', 'ping.js')), false)

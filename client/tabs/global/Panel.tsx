@@ -1,6 +1,11 @@
 import { SourceUpgrade } from '../../core/ui/FrameworkUpdate.tsx'
 import { VersionDialog } from '../../core/ui/VersionDialog.tsx'
-import { availableFeatures, features, normalizePermissions, rankNames } from '../../../src/core/config/permissions.ts'
+import {
+  availableFeatures,
+  features,
+  normalizePermissions,
+  rankNames,
+} from '../../../src/core/config/permissions.ts'
 import { GITHUB_MIRRORS, proxyOptions } from '../../../src/core/config/github-mirrors.ts'
 import React from '../../core/ui/react.ts'
 import { Schema, schemaToField } from '../../../src/core/config/shape/schema.ts'
@@ -168,6 +173,20 @@ function HistoryRollback({ toast }) {
 }
 
 function ResetData({ toast, disabled }) {
+  const [legacy, setLegacy] = useState(false)
+  useEffect(() => {
+    get('/panel/v1/detected')
+      .then((r) => setLegacy(!!r?.detected))
+      .catch(() => {})
+  }, [])
+  const openLegacy = async () => {
+    try {
+      const result = await post('/panel/v1/open-folder', {})
+      if (!result?.ok) toast(result?.message || '打开数据文件夹失败', 'err')
+    } catch {
+      toast('打开数据文件夹失败', 'err')
+    }
+  }
   const [pending, setPending] = useState(false)
   const [restarting, setRestarting] = useState(false)
   const [confirming, setConfirming] = useState(false)
@@ -260,6 +279,16 @@ function ResetData({ toast, disabled }) {
         <Btn kind="danger" disabled={disabled} onClick={() => setConfirming(true)}>
           重置全部数据
         </Btn>
+      )}
+      {legacy && (
+        <Row
+          label="检测到 V1 数据"
+          hint="当前 V2 数据保存在 v2 文件夹。重置只影响 V2。若无需回退，可先备份，再手动删除确认属于 V1 的文件。请保留 v2 文件夹、独立备份和其他不确定的文件。"
+        >
+          <Btn disabled={disabled || busy} onClick={openLegacy}>
+            打开数据文件夹
+          </Btn>
+        </Row>
       )}
     </Card>
   )
@@ -487,7 +516,7 @@ function GlobalAccess({ st, draft, setDraft, toast, save, go, reloadAccounts }) 
                   '普通用户默认为一级，可聊天、搜索和处理自己的附件。',
                   '可使用绘图、生成视频和翻唱。插件可额外限制使用范围。',
                   '可编辑、删除表情包。默认从四级及以上用户收集表情。',
-                  '可授予 1～3 级。未授权目录和原件修改须主人逐次审批，不能使用完整终端。',
+                  '可授予 1～3 级。未授权目录和原件修改须主人逐次审批，本机委派须另行授权。',
                   '每个机器人仅绑定一名主人，可授予 1～4 级。完整本机工具还需要网页和三项文件权限。',
                 ][rank]
               }
@@ -566,7 +595,7 @@ function GlobalAccess({ st, draft, setDraft, toast, save, go, reloadAccounts }) 
               value={draft.ownerLevel}
               onChange={(v) => setDraft(setPath(draft, 'ownerLevel', v))}
               options={[
-                { value: 'full', label: '完整', desc: '允许查文件、运行命令和上网查询' },
+                { value: 'full', label: '完整', desc: '允许委派文件操作、命令和网页查询' },
                 {
                   value: 'social',
                   label: '受限',
@@ -610,30 +639,26 @@ function GlobalAccess({ st, draft, setDraft, toast, save, go, reloadAccounts }) 
           {f.num('approvalTimeoutSec', { min: 30, max: 1800 })}
         </Row>
       </Card>
-      <Card title="任务执行">
-        <Row
-          label="长任务模式"
-          hint="只在「完整」权限下生效。打开后ta能把命令放到后台跑、跑完自动回来告诉你，也能设定时任务；工具多一点，回话会稍慢。切换后同样换新会话。"
-        >
-          <Choices
-            value={draft.longTasks ? 'on' : 'off'}
-            onChange={(v) => setDraft(setPath(draft, 'longTasks', v === 'on'))}
-            options={[
-              { value: 'off', label: '关', desc: '工具少一点，回话快一点' },
-              { value: 'on', label: '开', desc: '干长活时能接着聊（默认）' },
-            ]}
-          />
+      <Card
+        title="任务执行"
+        desc="聊天中的命令、文件编辑和浏览器操作自动委派给独立子会话。主会话可以继续聊天、查询进度和验收结果。需要宿主支持本地子智能体。"
+      >
+        <Row label="单次执行上限（分钟）" hint="默认 180 分钟，超时会中止任务并通知原会话。">
+          {f.num('delegatedTaskMinutes', { min: 1, max: 1440 })}
+        </Row>
+        <Row label="允许四级管理员委派本机命令" hint="默认关闭。开启后，具备全部本机文件和网页权限的管理员可通过子会话执行终端命令，能访问工作区之外的文件。群聊还须开放本机工具。">
+          {f.sw('delegateAdminHost')}
         </Row>
         <Row
-          label="后台子智能体"
-          hint="默认关。关着时只有你本人最近 5 分钟内说过话，模块才被允许派子智能体（拿本机命令/文件能力干活动）；打开后，定时任务这类没人应答的后台流程也能派——等于把这份能力也交给后台。"
+          label="允许插件无人值守委派"
+          hint="仅影响插件主动发起的任务。默认需要主人最近 5 分钟内说过话。开启后，获授权的插件也可以在无人操作时委派本机任务。"
         >
           <Choices
             value={draft.subagentBackground ? 'on' : 'off'}
             onChange={(v) => setDraft(setPath(draft, 'subagentBackground', v === 'on'))}
             options={[
-              { value: 'off', label: '关', desc: '后台任务不派子智能体（默认）' },
-              { value: 'on', label: '开', desc: '后台任务也可以派子智能体' },
+              { value: 'off', label: '关', desc: '限主人近期活跃时（默认）' },
+              { value: 'on', label: '开', desc: '主人不在线时也可委派' },
             ]}
           />
         </Row>

@@ -1028,7 +1028,7 @@ function Persona({ st, toast, reload, reloadAccounts: refreshConfig = reload, dr
           aria-pressed={showBindings}
           onClick={() => setShowBindings(true)}
         >
-          配置单个会话的人格卡
+          配置机器人实例的人格卡
         </button>
         {list.map((p) => (
           <button

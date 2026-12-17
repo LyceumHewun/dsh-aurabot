@@ -248,6 +248,8 @@ test('Gallery module is built-in, isolated per persona, supports multi-source sa
     )
     assert.equal(sanitizeCategory('../坏分类/泳装图:1'), '坏分类-泳装图-1')
 
+    savePersona('alice', { name: '甲', body: '甲的设定' })
+    savePersona('bob', { name: '乙', body: '乙的设定' })
     const aliceDir = personaGalleryDir('alice')
     const bobDir = personaGalleryDir('bob')
     const aliceStore = createGalleryStore(aliceDir)
@@ -278,6 +280,13 @@ test('Gallery module is built-in, isolated per persona, supports multi-source sa
     const sentImages = []
     const registered = []
     const ctx = {
+      server: {
+        get(path, handler, options) {
+          assert.equal(options.access, 'panel')
+          this[path] = handler
+        },
+        query: req => req, send: (_,status,data,mime) => ({status, data, mime})
+      },
       config: { maxFileSizeMb: 10, maxItemsPerPersona: 100 },
       root: { config: { persona: { current: 'bob' } } },
       reminder: { add() {} },
@@ -311,6 +320,17 @@ test('Gallery module is built-in, isolated per persona, supports multi-source sa
       },
     }
     applyGallery(ctx)
+    const browse = ctx.server['/gallery/library']
+    assert.equal(browse({}).id, 'bob')
+    assert.equal(browse({}).total, 0)
+    const album = browse({persona:'alice', category:'泳装图'})
+    assert.equal(album.total, 2)
+    assert.equal(album.matched, 1)
+    const image = ctx.server['/gallery/image']
+    const item = album.items[0]
+    assert.equal(image({persona:'bob', ...item}).status, 404)
+    assert.equal(image({persona:'alice', ...item}).mime, 'image/png')
+    assert.throws(()=>browse({persona:'../alice'}))
     const toolsOf = (authority) =>
       registered[0]({
         chat: { chatId: 'onebot#b1/group:100', kind: 'group' },

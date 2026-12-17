@@ -166,6 +166,12 @@ export function createFakeDsh({ brain }) {
               toolCalls: calls,
               ctxText,
             })
+            if (reply?.failure) {
+              emit('session/event', session, {
+                type: 'turn/end', data: { turn: myTurn, reason: { kind: 'failed', failure: reply.failure } },
+              })
+              return
+            }
             emit('session/event', session, {
               type: 'assistant/message',
               data: { turn: myTurn, message: { content: [{ type: 'text', text: reply }] } },

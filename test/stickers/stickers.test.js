@@ -257,3 +257,82 @@ test('单张纠正结合原标注和原图，保留原文件，过期 AI 结果�
   assert.equal(store.library().items[0].name,'手动纠正')
   assert.equal(store.library().items.length,1)
 })
+
+test('动图批量起名连续抽帧失败时说明 FFmpeg 问题，保留原标注', async t => {
+  let calls = 0
+  const store = createStickerStore({
+    dsh: {}, log, getConfig: () => normalize({ model: { vision: 'on' } }),
+    directory: mkdtempSync(join(tmpdir(), 'sticker-grid-error-')),
+    grid: async () => { throw Error('FFmpeg failed') },
+    generate: async () => { calls++; return '' },
+  })
+  t.after(() => store.dispose())
+  for (let i = 1; i <= 6; i++) {
+    const added = await store.addFromBuffer(gif(i), { name: '原图', upload: false, deferLabel: true })
+    assert.ok(added.ok)
+  }
+  const first = store.library().items[0]
+  assert.match((await store.correct(first.md5, '修正角色')).message, /GIF 抽帧失败/)
+  assert.equal((await store.captionLibrary({ all: true })).total, 6)
+  await t.waitFor(() => assert.equal(store.captionStatus().running, false), { timeout: 10000 })
+  const status = store.captionStatus()
+  assert.equal(status.failed, 5)
+  assert.match(status.message, /连续失败 5 张.*GIF 抽帧失败.*FFmpeg/)
+  assert.doesNotMatch(status.message, /模型或网络/)
+  assert.equal(calls, 0)
+  assert.equal(store.library().items[0].name, first.name)
+})
+
+test('平台收藏可查看进度，只重做新图，手动修改和未勾选的图不会被覆盖', async t => {
+  let release
+  const pause = new Promise(resolve => { release = resolve })
+  const images = [gif(2), gif(3), gif(4)]
+  let next = 0, calls = 0
+  const source = {
+    selfId: 'bot', active: () => true, list: () => ['a','b','c'],
+    read: async () => {
+      if (next === 1) await pause
+      return images[next++]
+    },
+  }
+  const store = createStickerStore({
+    dsh: {}, log, getConfig: () => normalize({model:{vision:'on'},stickers:{caption:true}}),
+    directory: mkdtempSync(join(tmpdir(), 'sticker-batch-')),
+    source: () => source,
+    grid: async () => ({buffer:Buffer.from('preview'),mediaType:'image/jpeg',cols:3,rows:3}),
+    generate: async () => {
+      calls++
+      return JSON.stringify({name:'礼物',description:'米雪儿抱着礼盒飞快地跑开了',subject:'米雪儿',tags:['礼盒'],category:'开心'})
+    },
+  })
+  t.after(() => store.dispose())
+  const first = await store.addFromBuffer(images[0], {name:'原图',upload:false,deferLabel:true})
+  const importing = store.importFavorites({deferLabel:true})
+  await new Promise(resolve => setImmediate(resolve))
+  const progress = store.importStatus()
+  assert.equal(progress.total,3)
+  assert.equal(progress.done,1)
+  assert.equal(progress.running,true)
+  release()
+  assert.equal((await importing).added,2)
+  assert.equal(store.importStatus().pending,2)
+  const [,second,third] = store.library().items
+  store.edit(second.md5,{name:'保留'})
+  assert.equal(calls,0)
+  assert.equal(store.importStatus().pending,1)
+  assert.equal((await store.captionLibrary({batch:'wrong'})).ok,false)
+  assert.equal((await store.captionLibrary({batch:progress.id})).total,1)
+  const wait = async () => {
+    for(let i=0; i<100 && store.captionStatus().running;i++) await new Promise(resolve=>setTimeout(resolve,30))
+    assert.equal(store.captionStatus().running,false)
+  }
+  await wait()
+  assert.equal(store.importStatus().pending,0)
+  assert.deepEqual(store.library().items[2].tags,['礼盒'])
+  assert.deepEqual(store.library().items.map(i=>i.name).slice(0,2),['原图','保留'])
+  assert.equal((await store.captionLibrary({md5s:[]})).ok,false)
+  assert.equal((await store.captionLibrary({md5s:[first.item.md5,third.md5,third.md5]})).total,2)
+  await wait()
+  assert.equal(calls,3)
+  assert.equal(store.library().items[1].name,'保留')
+})

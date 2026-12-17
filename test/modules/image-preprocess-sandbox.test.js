@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { writeFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createFakeDsh } from '../helpers/fake-dsh.js'
 import { tempV2Dir } from '../helpers/v2-data.js'
@@ -17,8 +18,10 @@ test('聊天沙盒：原图保留，长图切片、动图抽帧，坏图不会�
   process.env.AURABOT_DATA_DIR = root
   const traces = []
   const fake = createFakeDsh({
-    brain: async ({ text, images }) => {
-      traces.push({ text, images })
+    brain: async ({ text, images, callTool, toolNames }) => {
+      const videoId = text.match(/videoId=([a-f0-9-]+)/)?.[1]
+      const zoom = videoId && (await callTool('aura-tool-video_frame', { videoId, frame: 1 }))
+      traces.push({ text, images, zoom, toolNames })
       return '<message>已收到预览</message>'
     },
   })
@@ -121,6 +124,55 @@ test('聊天沙盒：原图保留，长图切片、动图抽帧，坏图不会�
   assert.ok(room)
   const reference = await app.hub.referenceImage({ chatId: room }, 'last')
   assert.ok(reference.equals(inputs.at(-1)))
+  const link = 'https://www.bilibili.com/video/BV1YmPjzFETR/?p=2'
+  const beforeShare = traces.length
+  const share = await fetch(url + '/_sandbox/send', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ kind: 'private', userId: '10001', userName: '测试', text: link }),
+  })
+  assert.ok(share.ok, await share.text())
+  const shared = await wait(() => traces[beforeShare])
+  assert.ok(shared.text.includes(link))
+  assert.equal(shared.images.length, 0)
+  assert.ok(shared.toolNames.includes('aura-tool-read_bilibili_video'))
+  const ffmpeg = findFfmpeg()
+  if (ffmpeg) {
+    const bytes = execFileSync(ffmpeg, [
+      '-loglevel',
+      'error',
+      '-f',
+      'lavfi',
+      '-i',
+      'testsrc2=size=320x180:rate=10',
+      '-t',
+      '4',
+      '-c:v',
+      'mpeg4',
+      '-movflags',
+      'frag_keyframe+empty_moov',
+      '-f',
+      'mp4',
+      'pipe:1',
+    ])
+    const seen = traces.length
+    const response = await fetch(url + '/_sandbox/send', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        kind: 'private',
+        userId: '10001',
+        userName: '测试',
+        text: '看看这段视频',
+        files: [{ name: 'sample.mp4', data: 'data:video/mp4;base64,' + bytes.toString('base64') }],
+      }),
+    })
+    assert.ok(response.ok, await response.text())
+    const result = await wait(() => traces[seen])
+    assert.match(result.text, /视频分镜.*videoId=/)
+    assert.equal(result.images.length, 1)
+    assert.ok(result.zoom?.image?.attachment, JSON.stringify(result.zoom))
+  }
   const big = [png(1080, 12000, 0)]
   if (findFfmpeg()) big.push(animation(true))
   for (const [index, raw] of big.entries()) {

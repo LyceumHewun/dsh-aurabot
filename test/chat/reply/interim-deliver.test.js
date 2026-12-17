@@ -83,13 +83,15 @@ test('群里替人传话时只提及模型指定的对象，不引用或提醒�
     },
   )
   const messages = s.calls.filter((c) => c.action === 'send_group_msg').map((c) => c.params.message)
-  assert.deepEqual(messages.map((parts) => parts.map((el) => el.type)), [
-    ['at', 'text'],
-    ['text'],
-    ['at', 'text'],
-  ])
+  assert.deepEqual(
+    messages.map((parts) => parts.map((el) => el.type)),
+    [['at', 'text'], ['text'], ['at', 'text']],
+  )
   const mentions = messages.flat().filter((el) => el.type === 'at')
-  assert.deepEqual(mentions.map((el) => el.data.qq), ['2', '3'])
+  assert.deepEqual(
+    mentions.map((el) => el.data.qq),
+    ['2', '3'],
+  )
 })
 
 test('群聊逐条选择引用和提及，未知引用不回退到请求者，显式引用不被自动转语音吞掉', async (t) => {
@@ -103,11 +105,10 @@ test('群聊逐条选择引用和提及，未知引用不回退到请求者，�
     options,
   )
   const messages = s.calls.filter((c) => c.action === 'send_group_msg').map((c) => c.params.message)
-  assert.deepEqual(messages.map((parts) => parts.map((el) => el.type)), [
-    ['reply', 'text'],
-    ['text'],
-    ['reply', 'at', 'text'],
-  ])
+  assert.deepEqual(
+    messages.map((parts) => parts.map((el) => el.type)),
+    [['reply', 'text'], ['text'], ['reply', 'at', 'text']],
+  )
   assert.equal(messages[0][0].data.id, '18')
   assert.equal(messages[1][0].data.text, '@甲 你好')
   assert.equal(messages[2][0].data.id, '19')
@@ -301,4 +302,20 @@ test('模型的混合消息保留元素顺序；一个失效的 file URI 不影�
   assert.equal(parts.at(-1).data.text, '结束')
   assert.equal(result.failed, 1)
   assert.equal(calls.filter((call) => call.params?.message).length, 1)
+})
+
+test('同一份正式回复明确要求的三个相同消息块逐条送达', async (t) => {
+  const s = setup(t, { voice: { enabled: false }, stickers: { enabled: false } })
+  const line = '今天如果是疯狂星期四就好了'
+  await s.hub.deliver(
+    'private:1#qq/adapter-onebot',
+    ('<message>' + line + '</message>').repeat(3),
+    { modelReply: true, sourceUserId: '1' },
+  )
+  assert.deepEqual(
+    segmentsOf(s.calls)
+      .filter((x) => x.type === 'text')
+      .map((x) => x.data.text),
+    [line, line, line],
+  )
 })

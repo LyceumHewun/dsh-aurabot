@@ -66,8 +66,7 @@ export function createContextBuilder(deps: ContextDeps) {
     const cfg = getConfig()
     return (
       room &&
-      row.selfId &&
-      row.selfId === deps.accountSelfId?.(room.botId, room.platform) &&
+      row.selfId && deps.accountSelfId?.(room.botId, room.platform) &&
       authorizedGroup(cfg, room.platform, room.botId, room.id)
     )
   }

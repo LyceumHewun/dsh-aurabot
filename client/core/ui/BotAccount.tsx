@@ -98,7 +98,8 @@ export function accountName(row, rows) {
   )
   if (!duplicate) return name
   const instance = String(row.instanceId || row.instance || row.id || '')
-  return name + ' · ' + (instance.split('@')[1] || instance)
+  const suffix = instance.split('@')[1] || instance
+  return name + ' · ' + (/^[0-9a-f-]{36}$/i.test(suffix) ? suffix.slice(0, 8) : suffix)
 }
 
 export function AccountIdentity({ row, rows }) {

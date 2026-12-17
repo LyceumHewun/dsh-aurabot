@@ -1,4 +1,4 @@
-import { replyMessageFrames } from '../../../../src/chat/reply/format/messages.ts'
+import { splitReplyMessages } from '../../../../src/chat/reply/format/messages.ts'
 
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { extractMarkedReply } from '../../../../src/chat/reply/context/reply-marker.ts'
@@ -42,6 +42,7 @@ export interface OutputScope {
     replyTo?: string
     superseded?: boolean
     sent?: boolean
+    sending?: boolean
     answeredIds?: Set<string>
     replySenders?: Set<string>
     delivery?: AbortController
@@ -89,6 +90,7 @@ export interface GroupPromptResult {
   images: any[]
   turnNotes?: string[]
   archiveMessages: Array<{ role: 'user'; text: string; speakerId: string; at?: number; id: string }>
+  freshIds?: string[]
   freshCount: number
 }
 
@@ -109,7 +111,24 @@ export function assistantReplyText(message, requireMarker = false) {
     .filter((b) => b?.type === 'text' && typeof b.text === 'string')
     .map((b) => b.text)
     .join('\n')
-  return replyMessageFrames(requireMarker ? extractMarkedReply(text).text : text)
+  const body = requireMarker ? extractMarkedReply(text).text : text
+  const parts = splitReplyMessages(body)
+  // 纯消息帧是明示的发送序列，即使完全相同也要保留。只有混入旁白时才处理候选草稿。
+  const narration = (p) =>
+    !p.framed && !/^(?:<(?:affinity|mood|sticker-note)\b[^>]*\/>\s*)+$/i.test(p.body)
+  const last = parts.findLastIndex((p) => p.framed)
+  if (last < 0) return ''
+  if (
+    parts.some(narration) &&
+    message.content.some((b) => b?.type === 'tool-call' || b?.type === 'tool_use')
+  )
+    return ''
+  const start = parts.slice(0, last).findLastIndex(narration) + 1
+  const final = parts.slice(start).filter((p) => p.framed)
+  return final
+    .filter((p, i) => !start || p.body !== final[i - 1]?.body)
+    .map((p) => '<message>' + p.body + '</message>')
+    .join('')
 }
 
 export { reallySent } from '../../../../src/core/message/receipt.ts'

@@ -1,3 +1,4 @@
+import { normalizeRanges } from '../../bot/adapter-range.ts'
 import { isPluginImageProvider } from '../shape/imagegen.ts'
 import { LEGACY_SATORI_PLATFORMS } from './satori-platform.ts'
 import { migratePermissions, fileGrants } from '../permissions.ts'
@@ -28,7 +29,7 @@ import { DEFAULTS } from '../shape/defaults.ts'
 import { channelIdList, chatIdList } from '../../bot/id.ts'
 import { sandboxAdapterId } from '../../bot/sandbox.ts'
 import { migrateSandbox } from './sandbox.ts'
-import { migrateOneBot, migrateOneBotNotRainMeow } from './onebot.ts'
+import { migrateOneBot, oneBotModule } from './onebot.ts'
 import { deepMerge, isObj } from './shared.ts'
 import type { AurabotConfig, NoticeWorkspace } from '../shape/defaults.ts'
 import type { RawConfig } from './shared.ts'
@@ -97,7 +98,15 @@ function normalizeNotice(v: unknown): AurabotConfig['notice'] {
 export function normalize(raw: RawConfig | null | undefined): AurabotConfig {
   const c = deepMerge<AurabotConfig>(DEFAULTS, raw)
   migrateOneBot(c)
-  migrateOneBotNotRainMeow(c)
+  // 旧外置子实例没有模式字段。避免切换主实例模式时连带切换子实例。
+  const oneBot = c.ext?.[oneBotModule]
+  if (Array.isArray(oneBot?.instances)) {
+    oneBot.instances = oneBot.instances.map((row) => {
+      if (!isObj(row)) return row
+      const config = isObj(row.config) ? row.config : {}
+      return { ...row, config: { connectionMode: 'external', ...config } }
+    })
+  }
   migrateSandbox(c)
   if (isObj(raw?.imageGen) && raw.imageGen.apiKey && !raw.imageGen.baseUrl) c.imageGen.baseUrl = ''
 
@@ -135,11 +144,7 @@ export function normalize(raw: RawConfig | null | undefined): AurabotConfig {
           row.platform &&
           typeof row.persona === 'string' &&
           /^[a-zA-Z0-9_-]{1,40}$/.test(row.persona) &&
-          (!row.botId || typeof row.botId === 'string') &&
-          ((!row.type && !row.id) ||
-            (['group', 'private', 'channel', 'user'].includes(row.type) &&
-              typeof row.id === 'string' &&
-              row.id)),
+          typeof row.botId === 'string' && row.botId.trim() && !row.type && !row.id,
       )
     : []
   c.owners = ownersOf(raw || {})
@@ -160,7 +165,10 @@ export function normalize(raw: RawConfig | null | undefined): AurabotConfig {
   c.permissions = migratePermissions(c.permissions, raw?.permissionVersion)
   c.permissionVersion = DEFAULTS.permissionVersion
   c.delegatedFiles = fileGrants(c.delegatedFiles)
-  c.longTasks = bool(c.longTasks, true)
+  delete (c as RawConfig).longTasks
+  delete (c as RawConfig).forceDelegation
+  c.delegateAdminHost = bool(c.delegateAdminHost, false)
+  c.delegatedTaskMinutes = Math.max(1, Math.min(1440, Math.round(Number(c.delegatedTaskMinutes) || 180)))
   c.subagentBackground = bool(c.subagentBackground, false)
   c.chatModels = normalizeChatModels(c.chatModels)
   c.chatEfforts = normalizeChatEfforts(c.chatEfforts)
@@ -471,7 +479,8 @@ export function normalize(raw: RawConfig | null | undefined): AurabotConfig {
       : Number.isFinite(Number(dupRaw))
         ? Math.min(1, Math.max(0, Number(dupRaw)))
         : 0.45
-  c.chat.rescueFromThinking = bool(c.chat.rescueFromThinking, false)
+  delete c.chat['rescueFromThinking']
+  c.chat.retryEmptyReply = bool(c.chat.retryEmptyReply, true)
   c.chat.thinkingGuard = { enabled: bool(c.chat.thinkingGuard?.enabled, true) }
   c.chat.replyMarker = { enabled: bool(c.chat.replyMarker?.enabled, false) }
 
@@ -990,6 +999,7 @@ export function normalize(raw: RawConfig | null | undefined): AurabotConfig {
   for (const k of Object.keys(c.ext)) if (!isObj(c.ext[k])) delete c.ext[k]
   c.botOverrides = normalizeBotOverrides(c.botOverrides)
   c.commands = normalizeCommandOverrides(c.commands)
+  c.adapterRanges = normalizeRanges(c.adapterRanges)
   c.pluginFilters = normalizePluginFilters(c.pluginFilters)
   delete (c as RawConfig).toolLoading
   c.safeMode = bool(c.safeMode, false)

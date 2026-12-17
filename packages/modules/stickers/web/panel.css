@@ -47,43 +47,68 @@
   overflow-wrap: anywhere;
   align-self: start;
 }
-.ab-sticker .sticker-editor,
-.ab-sticker .sticker-editor label {
+.sticker-details .sticker-editor,
+.sticker-details .sticker-editor label {
   display: grid;
   gap: 6px;
   min-width: 0;
 }
-.ab-sticker .sticker-editor label {
+.sticker-details .sticker-editor label {
   font-size: 12px;
   color: var(--ab-dim);
 }
-.ab-sticker .sticker-editor .ab-input {
+.sticker-details .sticker-editor .ab-input {
   min-width: 0;
   width: 100%;
   min-height: 32px;
   padding: 6px;
   box-sizing: border-box;
 }
-.ab-sticker .sticker-editor textarea {
+.sticker-details .sticker-editor textarea {
   resize: vertical;
 }
-.ab-sticker .sticker-editor .ab-flex {
+.sticker-details .sticker-editor .ab-flex {
   flex-wrap: wrap;
 }
 
-.ab-stickers-panel .ab-stickers {
-  container-type: inline-size;
+.ab-stickers-panel button.ab-sticker {
+  cursor: pointer;
+  user-select: none;
+  width: 100%;
+  touch-action: manipulation;
 }
-.ab-stickers-panel .ab-sticker.editing {
-  border-color: var(--ab-sea);
-  padding: 12px;
+.ab-stickers-panel button.ab-sticker img {
+  pointer-events: none;
 }
-.ab-stickers-panel .ab-sticker.editing img {
-  max-width: 144px;
-  align-self: center;
+.ab-stickers-panel .ab-sticker .nm {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
-@container (min-width: 234px) {
-  .ab-stickers-panel .ab-sticker.editing {
-    grid-column: span 2;
-  }
+.sticker-import {
+  display: grid;
+  gap: 8px;
+  padding: 10px 0;
+  font-size: 13px;
+  color: var(--ab-dim);
+}
+.sticker-import progress {
+  width: 100%;
+  accent-color: var(--ab-sea);
+}
+dialog.sticker-details {
+  width: min(460px, 92vw);
+  max-height: 90dvh;
+  overflow: auto;
+  box-sizing: border-box;
+}
+.sticker-details .sticker-editor {
+  gap: 12px;
+}
+.sticker-details img {
+  width: 100%;
+  height: clamp(120px, 26dvh, 275px);
+  object-fit: contain;
+  background: var(--ab-card-2);
+  border-radius: 12px;
 }

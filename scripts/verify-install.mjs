@@ -38,7 +38,7 @@ async function install() {
   const ctx = new Context()
   mkdirSync(dir, { recursive: true })
   writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'aurabot-verify', private: true }))
-  writeFileSync(join(dir, 'pnpm-workspace.yaml'), 'allowBuilds:\n  onnxruntime-node: false\n  protobufjs: false\n')
+  writeFileSync(join(dir, 'pnpm-workspace.yaml'), 'allowBuilds:\n  protobufjs: false\n')
   ctx.provide('loader', {})
   ctx.provide('profileContext', {
     name: 'desktop',

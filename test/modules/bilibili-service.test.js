@@ -21,6 +21,28 @@ test('关闭适配器时社区插件可扫码后发布动态、投稿、发评�
       else process.env[key] = old[i]
     }
   })
+  const provider = join(root, 'modules', 'surf-provider')
+  mkdirSync(provider, { recursive: true })
+  writeFileSync(join(provider, 'package.json'), JSON.stringify({
+    name: 'surf-provider', main: 'index.mjs', aurabot: {api: 3},
+  }))
+  writeFileSync(join(provider,'index.mjs'), `
+    export function apply(ctx) {
+      const { provider, forget, startScan, status } = ctx.createPlatformAccountBackend()
+      ctx.provide('bilibili', provider)
+      ctx.provide('platform-accounts', { bilibili: () => provider })
+      ctx.schema.set('bilibili.accounts', () => ctx.Schema.union(['', ...provider.accounts()].map(uid => ctx.Schema.const(uid))))
+      ctx.server.get('/bilibili/accounts', () => ({ok:true, accounts:provider.accounts()}))
+      ctx.server.post('/bilibili/accounts/forget', async req => {
+        forget((await ctx.server.body(req)).uid)
+        return {ok:true}
+      })
+      ctx.server.post('/bilibili/scan', async req => {
+        const {action, ticket, requestId} = await ctx.server.body(req)
+        return action === 'start' ? { ticket:startScan(requestId) } : status(ticket)
+      })
+    }
+  `)
   const plugin = join(root, 'modules', 'bili-consumer')
   mkdirSync(plugin, { recursive: true })
   writeFileSync(
@@ -46,6 +68,7 @@ test('关闭适配器时社区插件可扫码后发布动态、投稿、发评�
       modules: {
         'adapter-bilibili': { enabled: false },
         'bili-consumer': { enabled: true },
+        'surf-provider': { enabled: true },
       },
     }),
   )
@@ -99,10 +122,10 @@ test('关闭适配器时社区插件可扫码后发布动态、投稿、发评�
   })
   const app = (await import('../../packages/app/index.ts')).apply(fake.ctx)
   await app.ready
-  const call = async (path, body) => (await fake.call(path, body)).json()
+  const call = async (path, body) => (await fake.call('/ext/surf-provider' + path, body)).json()
   const modules = app.modules.status().map((m) => m.id)
   assert.equal(modules.includes('bilibili'), false)
-  assert.equal(modules.filter((id) => id === 'platform-accounts').length, 1)
+  assert.equal(modules.filter((id) => id === 'platform-accounts').length, 0)
   const options = async () => {
     const result = (await fake.call('/modules/schema-options', { source: 'bilibili.accounts' }, { 'content-type': 'application/json' }, undefined, 'POST')).json()
     assert.equal(result.ok, true, JSON.stringify(result))

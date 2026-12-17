@@ -61,6 +61,7 @@ function fixture(t) {
     },
   }
   registerV1Migration({
+    openFolder: (dir) => dir,
     prepareV1: (...args) => (app.prepare || profile.prepareV1)(...args),
     dataBusy: () => app.resetting,
     http: { route: (path, fn) => (routes[path] = fn), readBody: async (r) => r.body },
@@ -94,16 +95,40 @@ function fixture(t) {
       },
     })
   const progress = async () => (await routes['/panel/v1/rollback']({ method: 'GET' })).rollback
-  const rollback = (body) => routes['/panel/v1/rollback']({
-    method: 'POST', headers: { 'content-type': 'application/json' }, body,
-  })
+  const rollback = (body) =>
+    routes['/panel/v1/rollback']({
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body,
+    })
   const cancel = (id) => routes['/panel/v2/cancel']({ method: 'POST', body: { id } })
-  return { root, put, preview, run, app, cancel, config: () => cfg, progress, rollback }
+  return {
+    detect: () => routes['/panel/v1/detected']({}),
+    open: () =>
+      routes['/panel/v1/open-folder']({
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+      }),
+    root,
+    put,
+    preview,
+    run,
+    app,
+    cancel,
+    config: () => cfg,
+    progress,
+    rollback,
+  }
 }
 
-test('备份包含未勾选的 V1 文件和自建内容，清除保留 v2、备份、未知文件，保护旧版本快照', async (t) => {
-  const { root, put, preview, run, app } = fixture(t)
+test('备份包含未勾选的 V1 文件和自建内容，拒绝清除，保留 v2、备份、未知文件，保护旧版本快照', async (t) => {
+  const { root, put, preview, run, app, open, detect } = fixture(t)
   assert.equal((await preview()).detected, false)
+  put('logs/debug.txt', '无法识别归属')
+  assert.equal((await detect()).detected, false)
+  await assert.rejects(open(), /未检测/)
+  put('douyin/video.txt', '旧视频')
+  assert.equal((await detect()).detected, true)
   put('config.json', { persona: { current: 'lan' } })
   put('personas/lan.md', '---\nname: 岚\n---\n正文')
   put('personas/other.md', '未勾选')
@@ -115,8 +140,11 @@ test('备份包含未勾选的 V1 文件和自建内容，清除保留 v2、备�
   const p = await preview()
   assert.equal(p.detected, true)
   await assert.rejects(run(p, { include: [] }), /没有可导入/)
-  await assert.rejects(run(p, { action: 'clear' }), /确认/)
+  await assert.rejects(run(p, { action: 'clear' }), /无效/)
+  assert.equal(await open(), root)
   app.owner = false
+  assert.equal((await detect()).detected, false)
+  await assert.rejects(open(), /所有者/)
   await assert.rejects(run(p, { action: 'clear', verify: 'clear' }), /所有者/)
   app.owner = true
   const result = await run(p, { include: ['card:lan'], backup: true })
@@ -130,14 +158,14 @@ test('备份包含未勾选的 V1 文件和自建内容，清除保留 v2、备�
   assert.equal(readFileSync(join(dirname(result.backup), 'v1/personas/other.md'), 'utf8'), '未勾选')
   put('stickers/added.png', '已变化')
   await assert.rejects(run(p, { action: 'clear', verify: 'clear' }), /变化/)
-  await run(await preview(), { action: 'clear', verify: 'clear' })
-  assert.equal(existsSync(join(root, 'personas')), false)
-  assert.equal(existsSync(join(root, 'config.json')), false)
+  await assert.rejects(run(await preview(), { action: 'clear', verify: 'clear' }), /无效/)
+  assert.equal(existsSync(join(root, 'personas')), true)
+  assert.equal(existsSync(join(root, 'config.json')), true)
   assert.equal(readFileSync(join(root, 'v2/user.txt'), 'utf8'), 'V2')
   assert.equal(existsSync(join(root, '.v2-runtime.sqlite')), true)
   assert.equal(existsSync(join(root, 'custom-v1/mine.json')), true)
   assert.equal(existsSync(result.backup), true)
-  assert.equal((await preview()).detected, false)
+  assert.equal((await preview()).detected, true)
 })
 
 test('预览后日志、缓存和 SQLite 共享内存变化不阻塞迁移，完整备份使用最新文件', async (t) => {
@@ -361,7 +389,9 @@ test('回退沿用更新取消接口，下载中的信号立即中止，取消�
   const { rollback, cancel, app, progress } = fixture(t)
   const confirm = { confirm: true, verify: 'rollback' }
   let ready
-  const started = new Promise((resolve) => { ready = resolve })
+  const started = new Promise((resolve) => {
+    ready = resolve
+  })
   app.prepare = async (_, report, wait, signal) => {
     report({ phase: 'download', version: '1.3.4', received: 12, total: 20 })
     ready()
@@ -385,11 +415,17 @@ test('回退沿用更新取消接口，下载中的信号立即中止，取消�
 
 test('回退失败保留具体安装诊断和镜像下载地址', async (t) => {
   const { rollback, app, progress } = fixture(t)
-  app.failure = { application: 'failed', error: { code: 'operation-error', diagnostic: 'ERR_PNPM_ENOSPC' } }
+  app.failure = {
+    application: 'failed',
+    error: { code: 'operation-error', diagnostic: 'ERR_PNPM_ENOSPC' },
+  }
   await rollback({ confirm: true, verify: 'rollback' })
   await waitForRollback(progress)
   const task = await progress()
   assert.equal(task.phase, 'failed')
   assert.match(task.message, /ERR_PNPM_ENOSPC/)
-  assert.match(task.manualUrl, /^https:\/\/edgeone\.gh-proxy\.com\/https:\/\/github\.com\/.+aurabot-1\.3\.4\.tgz$/)
+  assert.match(
+    task.manualUrl,
+    /^https:\/\/edgeone\.gh-proxy\.com\/https:\/\/github\.com\/.+aurabot-1\.3\.4\.tgz$/,
+  )
 })

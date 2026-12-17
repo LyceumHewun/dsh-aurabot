@@ -3,7 +3,6 @@ import assert from 'node:assert/strict'
 import {
   takeInterim,
   reasoningOf,
-  rescueFromThinking,
   everyStepMode,
   mergeStepText,
   similarText,
@@ -79,50 +78,6 @@ test('思考：只取 reasoning 块，不混正文', () => {
   assert.equal(reasoningOf(message), '先想一下')
   assert.equal(reasoningOf({ content: [{ type: 'text', text: '只有正文' }] }), '')
   assert.equal(reasoningOf(null), '')
-})
-
-test('捞回定稿：turn 131 那种「草稿 → 自检 → 定稿」', () => {
-  const thinking = [
-    'Devil: 鲸汐动态都是宝 — their dynamic posts are treasures (full of memes/stickers).',
-    '',
-    'Reply: 那我得常去翻——上回在她专栏评论区捞着两张会动的（鲸浪小姐卷成一团、结尾那张蛋糕图），这次又是白米饭<sticker:开心>',
-    '要不我隔几天去扫一次，把会动的都收进来？你看合适吗。',
-    '',
-    "Careful: don't overpromise; she posts 动态 (opus), stickers in 评论区.",
-    '',
-    '3 lines:',
-    '那可得常去翻——上一回在她专栏评论区捞到两张会动的（卷成一团的鲸浪小姐、结尾那张蛋糕），这回又是白米饭配我<sticker:开心>',
-    '她的东西有个好处：梗都摆得明白，一看就知道在玩什么',
-    '要不我隔几天去扫一遍她的动态和评论区，把会动的都收着，收的时候顺手记清出处',
-  ].join('\n')
-  const out = rescueFromThinking(thinking)
-  assert.match(out, /^那可得常去翻/, '要的是定稿那版，不是 Reply 草稿')
-  assert.match(out, /顺手记清出处$/)
-  assert.ok(!out.includes('Careful'), '自检的英文旁白不该带出去')
-  assert.ok(!out.includes('Reply:'), '草稿不该带出去')
-  assert.ok(!out.includes('Devil:'), '对谁说的旁白不该带出去')
-})
-
-test('捞回定稿：没有定稿标记就不发（宁可不发也不发草稿）', () => {
-  assert.equal(rescueFromThinking('Reply: 随便回一句\n\nCareful: 别乱说'), '')
-  assert.equal(rescueFromThinking('只有内心独白，没有定稿'), '')
-  assert.equal(rescueFromThinking(''), '')
-  assert.equal(rescueFromThinking(null), '')
-})
-
-test('捞回定稿：中文行数标记也认', () => {
-  const thinking = 'Reply: 草稿一版\n\n三行：\n第一句\n第二句\n第三句'
-  assert.equal(rescueFromThinking(thinking), '第一句\n第二句\n第三句')
-})
-
-test('捞回定稿：定稿后面又跟了自检，要截掉', () => {
-  const thinking = '2 lines:\n甲\n乙\n\nCareful: 别过头'
-  assert.equal(rescueFromThinking(thinking), '甲\n乙')
-})
-
-test('捞回定稿：多个定稿标记时取最后一个', () => {
-  const thinking = '3 lines:\n旧的一版\n\n后来改成：\n2 lines:\n新的一版上\n新的一版下'
-  assert.equal(rescueFromThinking(thinking), '新的一版上\n新的一版下')
 })
 
 test("每段都发='auto'：纯对话轮照常分条（本轮没有工具调用）", () => {

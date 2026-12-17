@@ -76,7 +76,7 @@ for (const driver of ['sqlite', 'records']) {
   })
 }
 
-test('重置区分平台、实例、登录账号，保留其他插件调用、共享统计及其他机器人的最近请求', async (t) => {
+test('重置同一实例所有登录账号的用量，保留其他插件调用、共享统计及其他机器人的最近请求', async (t) => {
   const dir = tempV2Dir(join(tmpdir(), 'usage-multi-'))
   process.env.AURABOT_DATA_DIR = dir
   const db = await testDatabase(t)
@@ -85,15 +85,13 @@ test('重置区分平台、实例、登录账号，保留其他插件调用、�
     delete process.env.AURABOT_DATA_DIR
     cleanupDir(dir)
   })
-  let login = 'old'
-  initUsage(
-    () => db,
-    () => login,
-  )
+  assert.equal(accountKey(bot), accountKey({ ...bot, selfId: 'old' }))
+  initUsage(() => db)
   const chat = 'private:2#qq/adapter/a'
   const add = (module, chat) => recordUsage({ module, chat, usage: { inputTokens: 9 } })
   add('old-login', chat)
-  login = bot.selfId
+  await usageReport()
+  await db.set('usage_entry', { chat }, { account: JSON.stringify(['qq', bot.botId, 'old']) })
   add('chat', chat)
   add('autotelic', 'system:autotelic-act:task#qq/adapter%2Fa')
   withActiveBot(bot, () => add('community/video'))
@@ -104,12 +102,11 @@ test('重置区分平台、实例、登录账号，保留其他插件调用、�
   assert.equal(await resetUsage(keys), true)
   const report = await usageReport()
   assert.deepEqual(report.current.byModule.map((m) => m.key).sort(), [
-    'old-login',
     'other-instance',
     'other-platform',
     'shared',
   ])
-  assert.equal(report.current.totalTokens, 36)
+  assert.equal(report.current.totalTokens, 27)
   const context = createContextUsage(
     () => [],
     undefined,

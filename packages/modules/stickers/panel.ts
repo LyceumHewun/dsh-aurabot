@@ -64,7 +64,7 @@ export function stickerPanel(ctx, libraries: ReturnType<typeof stickerLibraries>
 
   ctx.server.post('/sticker/caption-all', async (req) => {
     const b = await http.body(req)
-    return select(req).captionLibrary({ all: b.all === true, limit: Number(b.limit) || 0 })
+    return select(req).captionLibrary({ all: b.all === true, limit: Number(b.limit) || 0, md5s: b.md5s, batch: b.batch })
   })
   ctx.server.get('/sticker/caption-status', async (req) => ({
     ok: true,
@@ -74,7 +74,14 @@ export function stickerPanel(ctx, libraries: ReturnType<typeof stickerLibraries>
     ok: true,
     ...select(req).captionCancel(),
   }))
-  ctx.server.post('/sticker/import-favorites', async (req) => select(req).importFavorites())
+  ctx.server.get('/sticker/import-status', (req) => select(req).importStatus())
+  ctx.server.post('/sticker/import-favorites', async (req) => {
+    const store = select(req)
+    const body = await http.body(req)
+    if (!body?.background) return store.importFavorites()
+    void store.importFavorites({ deferLabel: true })
+    return { ok: true, ...store.importStatus() }
+  })
   ctx.server.post('/sticker/upload', async (req) => {
     const b = await http.body(req)
     const buf = Buffer.from(String(b.data || '').replace(/^data:[^,]+,/, ''), 'base64')

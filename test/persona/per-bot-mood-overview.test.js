@@ -348,6 +348,13 @@ test('旧人格 mood.json 首次迁移为各 bot 独立快照，同人格多 bot
   )
   assert.equal(histA.history[0].reason, '只夸了机器人 A')
   assert.equal(histB.history[0].reason, '机器人 B 被冷落了')
+  const outside = { platform: 'qq', botId: 'adapter-onebot@shared' }
+  const inside = { platform: 'qq', botId: 'adapter-onebot-notrainmeow@shared' }
+  mood.nudge(3, '共同的心情', 'private:u1#qq/' + inside.botId, inside)
+  assert.notEqual(mood.state(outside).reason, '共同的心情')
+  mood.nudge(-4, '外置更新', 'private:u1#qq/' + outside.botId, outside)
+  assert.equal(mood.state(inside).reason, '共同的心情')
+  assert.equal(mood.state({ platform: 'qq', botId: 'adapter-onebot@other' }).value, 82)
   assert.ok(!histA.history.some((h) => h.reason === '机器人 B 被冷落了'))
   assert.ok(!histB.history.some((h) => h.reason === '只夸了机器人 A'))
 })
@@ -536,7 +543,12 @@ test('概览页与心情页共用 bot 心情数据源：概览每 bot 一行、�
   await resetBtnA.props.onClick()
   assert.equal(dialogs.length, 1, '重新开始会话应弹出确认弹窗')
   const resetCall = fetchCalls.find((c) => c.url.includes('/sessions/reset'))
-  assert.deepEqual(resetCall.body, { platform: 'qq', botId: 'bot-a', selfId: '10001', resetUsage: true })
+  assert.deepEqual(resetCall.body, {
+    platform: 'qq',
+    botId: 'bot-a',
+    selfId: '10001',
+    resetUsage: true,
+  })
 
   const fireBtnB = findAll(rows[1], (n) => n.type === 'button' && text(n) === '让他现在来找你')[0]
   assert.equal(fireBtnB.props.disabled, true)

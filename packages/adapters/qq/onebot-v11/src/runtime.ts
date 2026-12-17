@@ -15,6 +15,7 @@ import { createWarmup } from './warmup.ts'
 import { registerOneBotPanel } from './panel.ts'
 
 export interface OneBotRuntimeConfig {
+  connectionMode?: 'external' | 'notrainmeow'
   expandForwards?: boolean
   imageTransport?: 'auto' | 'path' | 'upload'
   wsUrl?: string
@@ -25,33 +26,12 @@ export interface OneBotRuntimeConfig {
   selfId: string
 }
 
-export interface OneBotManagedRuntimeConfig {
-  selfId: string
-  expandForwards?: boolean
-  imageTransport?: 'auto' | 'path' | 'upload'
-}
-
-export function createNotRainMeowOneBotSchema() {
-  return Schema.object({
-    selfId: Schema.string()
-      .title('机器人 QQ 号')
-      .description(
-        '填写本机已登录并要注入的机器人 QQ 号，启动时会自动匹配并维护内部 OneBot 连接。',
-      ),
-    expandForwards: Schema.boolean().default(true).description('展开接收到的合并转发'),
-    imageTransport: Schema.union([
-      Schema.const('auto').title('自动'),
-      Schema.const('path').title('优先发送路径'),
-      Schema.const('upload').title('直接上传'),
-    ])
-      .default('auto')
-      .title('本机图片投递方式')
-      .description('自动沿用已有设置，默认先发送路径。网关无法读取本机目录时可选择直接上传。'),
-  })
-}
-
 export function createOneBotSchema(opts?: { wsDefault?: string; selfIdHint?: string }) {
   return Schema.object({
+    connectionMode: Schema.union([
+      Schema.const('external').title('外置 OneBot'),
+      Schema.const('notrainmeow').title('内置 NotRainMeow'),
+    ]).default('external').title('接入方式'),
     selfId: Schema.string()
       .title('机器人 QQ 号')
       .description(opts?.selfIdHint || '填写后会核对网关当前登录的账号。'),

@@ -346,10 +346,10 @@ function ChatSettingsForm({ draft, setDraft, perRoom = false }) {
         </Row>,
         <Row
           key="rt"
-          label="话写在思考里也捞出来"
-          hint="她偶尔把要说的话全写在思考里，正文是空的，这一轮就什么都发不出去。打开后从思考里找她自己定稿的那段，找不到就不发。默认关"
+          label="只有思考时重新请求正文"
+          hint="普通对话只有思考、没有正文且未调用工具时，再请求一次回复，可能额外消耗 Token。不会发送思考内容。"
         >
-          {f.sw('chat.rescueFromThinking')}
+          {f.sw('chat.retryEmptyReply')}
         </Row>,
         <Row
           key="tt"

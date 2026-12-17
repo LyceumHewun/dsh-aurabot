@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { copyFile, mkdir, mkdtemp, lstat, readdir, rename, rm, realpath } from 'node:fs/promises'
-import { existsSync, readFileSync } from 'node:fs'
+import { copyFile, mkdir, mkdtemp, lstat, readdir, rm, realpath } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { dshHome } from '../index.ts'
 import { dirname, join, relative, parse, isAbsolute } from 'node:path'
@@ -16,7 +16,7 @@ memory-vectors-meta.json local-vectors.json models memory-assets chatlog session
 recent-media.json mutes.json reply-status stats.json outbox mood.json purpose speakup.json speakup-reminders.json
 stickers sticker-stash.json imagegen video-out diary.json qzone-social.json bili.json bili-shots bili-group-share.json
 songs voice-cache voice-rvc local breeze-session.json codex-auth.json tmp usage.json usage-fx.json logs backups
-.restore .restore-sessions .restore-pending.json .restore-modules.json modules modules-data autotelic`.split(
+.restore .restore-sessions .restore-pending.json .restore-modules.json modules modules-data autotelic douyin xhs heybox gateway`.split(
     /\s+/,
   ),
 )
@@ -25,23 +25,16 @@ export const legacyRoot = () => dirname(storageRoot())
 export async function v1Inventory() {
   const root = legacyRoot()
   if (!existsSync(root))
-    return { names: [], backupNames: [], revision: '', worksRevision: '', count: 0, bytes: 0, backupCount: 0 }
-  for (const protectedDir of [parse(root).root, homedir(), tmpdir(), dshHome(), process.cwd()]) {
-    const child = relative(root, protectedDir)
-    if (!child || (!isAbsolute(child) && child.split(/[\\/]/)[0] !== '..'))
-      throw Error('数据目录不安全')
-  }
-  if (relative(root, await realpath(root))) throw Error('数据目录不能经过链接')
-  const previous = existsSync(join(root, 'config', '.layout-v2'))
-  const all = (await readdir(root)).sort()
-  const top = all
-    .filter(
-      (name) =>
-        (names.has(name) ||
-          /^memories\.migrated-.*\.json$|^memory\.sqlite\.migrating/.test(name)) &&
-        !(previous && name === 'logs'),
-    )
-    .sort()
+    return {
+      names: [],
+      backupNames: [],
+      revision: '',
+      worksRevision: '',
+      count: 0,
+      bytes: 0,
+      backupCount: 0,
+    }
+  const { all, top, previous } = await legacyEntries(root)
   const hash = createHash('sha256')
   const works = createHash('sha256')
   let count = 0,
@@ -60,14 +53,6 @@ export async function v1Inventory() {
     } else throw Error('旧数据中含链接或特殊文件，请先检查')
   }
 
-  if (
-    !top.some((name) =>
-      /^(personas|persona-data|memory\.sqlite|memories\.json|chatlog|modules-data|imagegen|video-out|stickers|purpose|local|config\.json)$/.test(
-        name,
-      ),
-    )
-  )
-    top.length = 0
   for (const name of top) await walk(name)
   const recognized = count
 
@@ -96,7 +81,9 @@ class ArchiveChanged extends Error {}
 
 async function verify(expected: Inventory) {
   if (!expected.names.length || (await v1Inventory()).revision !== expected.revision)
-    throw new ArchiveChanged('备份或清除期间 V1 文件仍有变化，请关闭其他 V1 实例并暂停写入后重新检测。')
+    throw new ArchiveChanged(
+      '备份或清除期间 V1 文件仍有变化，请关闭其他 V1 实例并暂停写入后重新检测。',
+    )
 }
 
 export async function backupV1(expected: Inventory) {
@@ -144,50 +131,33 @@ export async function backupV1(expected: Inventory) {
   }
 }
 
-export async function clearV1(expected: Inventory) {
-  await verify(expected)
-  const root = legacyRoot()
-
-  const hasMemory =
-    expected.names.includes('memory.sqlite') || expected.names.includes('memories.json')
-  let configured = false
-  if (expected.names.includes('config.json')) {
-    try {
-      const cfg = JSON.parse(readFileSync(join(root, 'config.json'), 'utf8').replace(/^\uFEFF/, ''))
-      configured = !!(
-        cfg?.persona?.current ||
-        cfg?.persona?.dataOwner ||
-        ('botQQ' in cfg && 'ownerQQ' in cfg)
-      )
-    } catch {}
+async function legacyEntries(root: string) {
+  for (const protectedDir of [parse(root).root, homedir(), tmpdir(), dshHome(), process.cwd()]) {
+    const child = relative(root, protectedDir)
+    if (!child || (!isAbsolute(child) && child.split(/[\\/]/)[0] !== '..'))
+      throw Error('数据目录不安全')
   }
+  if (relative(root, await realpath(root))) throw Error('数据目录不能经过链接')
+  const previous = existsSync(join(root, 'config', '.layout-v2'))
+  const all = (await readdir(root)).sort()
+  const top = all
+    .filter(
+      (name) =>
+        (names.has(name) ||
+          /^memories\.migrated-.*\.json$|^memory\.sqlite\.migrating/.test(name)) &&
+        !(previous && name === 'logs'),
+    )
+    .sort()
   if (
-    !hasMemory &&
-    !configured &&
-    !expected.names.includes('persona-data') &&
-    !(
-      expected.names.includes('imagegen') ||
-      expected.names.includes('video-out') ||
-      expected.names.includes('stickers') ||
-      expected.names.includes('chatlog')
-    ) &&
-    !(
-      expected.names.includes('personas') &&
-      (await readdir(join(root, 'personas'))).some((n) => /^[\w-]+\.md$/.test(n))
+    !top.some((name) =>
+      /^(personas|persona-data|memory\.sqlite|memories\.json|chatlog|modules-data|douyin|xhs|heybox|gateway|imagegen|video-out|stickers|purpose|local|config\.json)$/.test(
+        name,
+      ),
     )
   )
-    throw Error('未能核实 V1 目录归属，未删除任何文件')
-  const stage = await mkdtemp(join(root, '.v1-clear-'))
-  const moved: string[] = []
-  try {
-    for (const name of expected.names) {
-      await rename(join(root, name), join(stage, name))
-      moved.push(name)
-    }
-  } catch {
-    for (const name of moved.reverse()) await rename(join(stage, name), join(root, name))
-    await rm(stage, { recursive: true })
-    throw Error('清除失败，请先关闭 V1 并检查文件占用')
-  }
-  await rm(stage, { recursive: true, maxRetries: 3 })
+    top.length = 0
+  return { all, top, previous }
+}
+export async function hasV1Data() {
+  return (await legacyEntries(legacyRoot())).top.length > 0
 }

@@ -114,7 +114,7 @@ export function registerVideoTool(
         properties: {
           prompt: str('画面和镜头描述'),
           seconds: int('时长，4 至 15 秒'),
-          image: int('本次消息中作为首帧的图片序号，从 1 开始'),
+          image: int('本次消息中作为首帧的图片序号，从 1 开始。GIF 使用原始首帧'),
         },
         required: ['prompt'],
         async execute({ prompt, seconds, image }) {

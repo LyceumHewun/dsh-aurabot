@@ -1,3 +1,4 @@
+import { existsSync, renameSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import type { BotLike } from '../../../src/types/adapter/bot.ts'
 import type { PluginContext } from '../../../src/types/plugin/ctx.ts'
@@ -8,9 +9,9 @@ import { createStickerStore } from './store.ts'
 export type StickerStore = ReturnType<typeof createStickerStore>
 type Entry = { store: StickerStore; bot: BotLike; self: string }
 
-export const libraryDir = (platform: string, botId: string, selfId: string) =>
+export const libraryDir = (platform: string, botId: string, selfId?: string) =>
   createHash('sha256')
-    .update(JSON.stringify([platform, botId, selfId]))
+    .update(JSON.stringify(selfId ? [platform, botId, selfId] : [platform, botId]))
     .digest('hex')
 
 export function stickerLibraries(ctx: PluginContext) {
@@ -41,6 +42,12 @@ export function stickerLibraries(ctx: PluginContext) {
     const known = entries.get(key)
     if (known && known.bot === bot && known.self === self) return known.store
     drop(key)
+    const directory = ctx.dataDir('accounts', libraryDir(bot.platform, bot.id))
+    // 仅接管本实例首次连接时匹配的旧表情库。不要搜索其他账号或旧托管实例。
+    if (self && !existsSync(directory)) {
+      const old = ctx.dataDir('accounts', libraryDir(bot.platform, bot.id, self))
+      if (existsSync(old)) renameSync(old, directory)
+    }
     const store = createStickerStore({
       dsh: ctx.harness,
       generate: ctx.ask,
@@ -51,7 +58,7 @@ export function stickerLibraries(ctx: PluginContext) {
       },
       getConfig: () => ctx.root.config,
       log: ctx.logger,
-      directory: ctx.dataDir('accounts', libraryDir(bot.platform, bot.id, self)),
+      directory,
       source: () => (live(bot, self) ? source(bot) : undefined),
     })
     entries.set(key, { store, bot, self })

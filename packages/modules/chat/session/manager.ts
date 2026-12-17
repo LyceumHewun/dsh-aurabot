@@ -1,7 +1,7 @@
 import { scopeOfRoom } from '../../../../src/core/bot/room.ts'
 import { requireModel } from '../../../../src/core/llm/availability.ts'
 import { openHarnessSession } from './reset-guard.ts'
-import { recordHarnessSession, rememberSessions, sameLogin } from './ownership.ts'
+import { recordHarnessSession, rememberSessions, sameLogin, sameProfile } from './ownership.ts'
 import { isOwnerRoom } from '../../../../src/core/config/owners.ts'
 import {
   workspaceDirOf,
@@ -277,7 +277,7 @@ export function createSessionManager({
     if (!sameLogin(accountFor(chat), account)) throw new Error('机器人账号已切换，请重新发送')
     rememberSessions(m, chat.chatId, m.chats[chat.chatId])
     const previous = m.chats[chat.chatId]
-    const prev = previous?.account && !sameLogin(previous.account, account) ? {} : previous || {}
+    const prev = previous?.account && !sameProfile(previous.account, account) ? {} : previous || {}
     const mode = debug ? 'debug' : 'live'
     const sessions =
       prev.preset === preset && prev.level === level ? { ...(prev.sessions || {}) } : {}
@@ -340,7 +340,7 @@ export function createSessionManager({
     const account = accountFor(chat)
     const sameLevel = Boolean(
       entry &&
-      (!entry.account || sameLogin(entry.account, account)) &&
+      (!entry.account || sameProfile(entry.account, account)) &&
       entry.preset === preset &&
       entry.level === level,
     )

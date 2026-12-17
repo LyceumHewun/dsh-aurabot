@@ -120,7 +120,7 @@ export function createModuleCatalog({
           ...health(id, def.kind),
           reusable: Boolean(def.reusable),
           botScoped: def.botScoped !== false,
-          supportsFilter: supportsPluginFilter(Boolean(b), def.filter),
+          supportsFilter: def.kind !== 'adapter' && supportsPluginFilter(Boolean(b), def.filter),
           databaseBackend:
             typeof def.openDatabaseBackend === 'function' || id === 'shangxueink/database-jsonl',
           builtin: Boolean(b),

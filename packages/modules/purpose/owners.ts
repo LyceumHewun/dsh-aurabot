@@ -1,3 +1,4 @@
+import { inRange } from '../../../src/core/bot/adapter-range.ts'
 import { pendingSocialText } from './impl/module/follow-up.ts'
 import { accountSettings } from '../../../src/chat/proactive-settings.ts'
 import { roomKey } from '../../../src/core/bot/room.ts'
@@ -44,6 +45,7 @@ export interface OwnerChannel {
   friend?: boolean
   target: Target
   namespace: string
+  legacyNamespace?: string
   available(): boolean
   busy(): boolean
   recent(): ConversationLine[]
@@ -87,7 +89,8 @@ export function openOwnerChannel(
   const binding = boundPersona(ctx.root.config, target)
   const self = bot.selfId
   const key = targetKey(target)
-  const namespace = createHash('sha256')
+  const namespace = createHash('sha256').update(key).digest('hex')
+  const legacyNamespace = createHash('sha256')
     .update(JSON.stringify([self, key]))
     .digest('hex')
   const persona = () =>
@@ -98,6 +101,7 @@ export function openOwnerChannel(
     active() &&
     boundPersona(ctx.root.config, target) === binding &&
     ctx.root.config.enabled &&
+    inRange(ctx.root.config.adapterRanges?.[bot.id], target.type, target.id) &&
     !ctx.root.config.debug &&
     accountSettings(ctx.root.config, { ...target, selfId: self }).enabled &&
     !ctx.chat.muted(roomKey(target)) &&
@@ -245,6 +249,7 @@ export function openOwnerChannel(
   return {
     friend,
     namespace,
+    legacyNamespace,
     target,
     available,
     facts,

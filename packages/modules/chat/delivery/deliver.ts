@@ -238,7 +238,7 @@ export function createDeliver(deps: DeliverDeps) {
       const guarded = guardOutgoing(text, {
         framed: Boolean(opts.modelReply),
         replyElements: cleaning.replyElements,
-        source: opts.fromThinking ? 'reasoning' : opts.interim ? 'interim' : 'message',
+        source: opts.interim ? 'interim' : 'message',
       })
       if (!guarded.ok) {
         log.info(

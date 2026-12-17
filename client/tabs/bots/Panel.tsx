@@ -227,7 +227,7 @@ export function ConnectGuide({
           const connected = await post('/panel/connect', {
             ...request,
             phase: 'connect',
-            settings,
+            settings: onebotManual ? { ...settings, connectionMode: 'external' } : settings,
             revise: Boolean(created),
           })
           if (!connected.ok) {
@@ -250,7 +250,7 @@ export function ConnectGuide({
       }
       const personaAdapterId =
         (instance && instance.split('@')[0]) ||
-        (onebotAuto ? 'adapter-onebot-notrainmeow' : adapterId)
+        adapterId
       const r = await post('/panel/connect', {
         ...request,
         adapterId: personaAdapterId,

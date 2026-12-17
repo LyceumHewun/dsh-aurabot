@@ -1,6 +1,7 @@
 import type { MessageQuote } from '../../../../src/types/core/session.ts'
 import type { Element } from '../../../../src/types/core/element.ts'
 import { roomKey } from '../../../../src/core/bot/room.ts'
+import { biliShareUrl } from '../../../../src/core/message/media/bili-link.ts'
 import { textElements } from '../format/prompt-message.ts'
 import { h } from 'aurabot'
 import { toText } from '../../../../src/core/message/element/element.ts'
@@ -73,7 +74,8 @@ export function cardText(raw: unknown) {
     }
     const item = meta.detail_1 || meta.news || meta.music || Object.values(meta)[0] || {}
     const title = String(item.desc || item.title || card.prompt || '').trim()
-    const url = String(item.qqdocurl || item.jumpUrl || item.url || '').split('?')[0]
+    const rawUrl = String(item.qqdocurl || item.jumpUrl || item.url || '')
+    const url = biliShareUrl(rawUrl) || rawUrl.split('?')[0]
     const from = String(item.title && item.desc ? item.title : item.tag || '').trim()
     if (!title && !url) return '[卡片消息]'
     return `[分享卡片${from ? '（' + from + '）' : ''}：${title}${url ? ' ' + url : ''}]`
@@ -193,9 +195,22 @@ export function parseInbound(
           else out.records.push(el)
           break
         }
-        case 'video':
+        case 'video': {
+          const share = biliShareUrl(String(attrs.url || attrs.src || attrs.file || attrs.path || ''))
+          if (share) {
+            texts.push('[B 站分享 ' + share + ']')
+            break
+          }
           texts.push(attrs.title || attrs.name ? `[视频 ${attrs.title || attrs.name}]` : '[视频]')
+          const grid = el.children?.find((child) => child.type === 'videoGrid')
+          if (grid?.attrs.hint) texts.push('[' + grid.attrs.hint + ']')
+          const image = grid?.children?.[0]
+          if (image?.type === 'image' && String(image.attrs.url).startsWith('data:image/jpeg;base64,')) {
+            out.media.push(image)
+            out.images.push(image)
+          }
           break
+        }
         case 'file': {
           const name = String(attrs.name || attrs.title || attrs.file || '')
           texts.push(`[文件 ${name}]`)

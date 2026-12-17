@@ -153,13 +153,10 @@ export function createPurposeScheduler(ctx: PluginContext, deps: Dependencies) {
       const configured = ctx.root.config.speakUp?.accounts || {}
       const all = entries().filter(
         ({ target }) =>
-          Object.hasOwn(
-            configured,
-            proactiveAccountKey({
-              ...target,
-              selfId: ctx.bots.get(target.botId, target.platform).selfId,
-            }),
-          ) ||
+          Object.hasOwn(configured, proactiveAccountKey(target)) ||
+          Object.hasOwn(configured, JSON.stringify([
+            target.platform, target.botId, ctx.bots.get(target.botId, target.platform).selfId,
+          ])) ||
           ctx.root.config.owners.some(
             (owner) => owner.platform === target.platform && owner.botId === target.botId,
           ) ||

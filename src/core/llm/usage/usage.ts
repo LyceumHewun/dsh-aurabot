@@ -134,6 +134,9 @@ const TOOL_MODULES = {
   wish_approve: 'module-wish',
   wish_reject: 'module-wish',
   gif_to_grid: 'gif-to-grid',
+  video_frame: 'gif-to-grid',
+  read_bilibili_video: 'gif-to-grid',
+  autotelic_revisit: 'autotelic',
   gallery_save: 'gallery',
   gallery_list: 'gallery',
   gallery_send: 'gallery',
@@ -254,10 +257,8 @@ function breakdown(rows: UsageRow[]) {
   return { byModule, chatParts: chatBreakdown(rows) }
 }
 
-let loginOf: ((platform: string, botId: string) => string) | undefined
-
 export function usageOwner(chat = '') {
-  return usageAccount(chat, loginOf)
+  return usageAccount(chat)
 }
 
 export function resetUsage(keys: Set<string>) {
@@ -266,13 +267,11 @@ export function resetUsage(keys: Set<string>) {
 
 export const drainUsage = () => pending
 export function closeUsage() {
-  loginOf = undefined
   active = undefined
   return pending
 }
 
-export function initUsage(database: () => Database | null, login?: typeof loginOf) {
-  loginOf = login
+export function initUsage(database: () => Database | null) {
   active = bindDatabaseStore(database, async (db) => {
     const store = await openUsage(db, ensureDir(dataDir()))
     await store.prune(dayStart(beijingDayKey(Date.now())) - (KEEP_DAYS - 1) * DAY_MS)

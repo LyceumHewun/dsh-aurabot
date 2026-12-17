@@ -116,7 +116,6 @@ export function createSuperAgent(
     const filter = {
       platform,
       bot: botId,
-      account: selfId,
       delivered: { $gt: now() - day },
     }
     const sources = await state.db.select('memory_group_reply', filter).groupBy('channel').execute()

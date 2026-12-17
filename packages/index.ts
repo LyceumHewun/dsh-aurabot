@@ -13,7 +13,6 @@ import * as python from './modules/python/index.ts'
 import * as ffmpeg from './modules/ffmpeg/index.ts'
 import * as browser from './modules/browser/index.ts'
 import * as sqlite from './modules/database-sqlite/index.ts'
-import * as platformAccounts from './modules/platform-accounts/index.ts'
 import * as subscriptions from './modules/subscriptions/index.ts'
 import * as database from './modules/database/index.ts'
 import * as logger from './modules/logger/index.ts'
@@ -39,7 +38,6 @@ import * as imageRecovery from './modules/image-recovery/index.ts'
 import * as sandbox from './adapters/sandbox/index.ts'
 import * as official from './adapters/qq/qq-official/src/plugin.ts'
 import * as oneBot from './adapters/qq/onebot-v11/src/plugin.ts'
-import * as oneBotNotRainMeow from './adapters/qq/onebot-notrainmeow/src/plugin.ts'
 
 const entries: Array<[string, Record<string, any>]> = [
   ['logger', logger],
@@ -48,7 +46,6 @@ const entries: Array<[string, Record<string, any>]> = [
   ['subscriptions', subscriptions],
   ['http', httpService],
   ['browser', browser],
-  ['platform-accounts', platformAccounts],
   ['ffmpeg', ffmpeg],
   ['python', python],
   ['outbound-filter', outboundFilter],
@@ -96,7 +93,6 @@ function builtinAdapter(folder: string, mod: Record<string, unknown>, id?: strin
 
 export const BUILTINS: ModuleDef[] = [
   builtinAdapter('qq/onebot-v11', oneBot, oneBot.name),
-  builtinAdapter('qq/onebot-notrainmeow', oneBotNotRainMeow, oneBotNotRainMeow.name),
   builtinAdapter('qq/qq-official', official, 'adapter-qq-official'),
   builtinAdapter('satori', satoriPlugin, 'adapter-satori'),
   builtinAdapter('yunhu', yunhu, yunhu.name),

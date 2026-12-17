@@ -1,37 +1,46 @@
 set -euo pipefail
 tag=v2-development
-if [[ "${1:-}" == "--refresh-releases" ]]; then
-  gh release download "$tag" --pattern development.json --output development.json
-  jq -e '.name == "dsh-aurabot-qq" and (.commit | test("^[a-f0-9]{40}$"))' development.json >/dev/null
+title='AuraBot 更新清单（客户端兼容入口）'
+notes='供已发布的 V2 客户端读取 development.json，包含已验证的开发提交和可安装的发行版本。安装 AuraBot 请使用 README 中的安装地址。'
+repo="repos/$GH_REPO"
+current=$(gh api "$repo/contents/package.json?ref=v2" --jq .content | base64 -d | jq -er .version)
+if [[ "$current" != "$(jq -er .version development.json)" ]]; then
+  echo "Skipping superseded version for $GITHUB_SHA"
+  exit 0
 fi
-gh api "repos/$GH_REPO/releases?per_page=100" | jq '[.[] | select(.draft == false and (.tag_name | startswith("v2."))) |
-  {tag_name,prerelease,assets:[.assets[] | select(.name | endswith(".tgz")) | {name,state,browser_download_url,size,digest}]}]' > releases.json
-jq --slurpfile releases releases.json '.releases = $releases[0]' development.json > merged.json
-mv merged.json development.json
-if assets=$(gh release view "$tag" --json assets); then
-  if jq -e 'any(.assets[]; .name == "development.json")' <<<"$assets" >/dev/null; then
+if release=$(gh release view "$tag" --json assets,name); then
+  if jq -e 'any(.assets[]; .name == "development.json")' <<<"$release" >/dev/null; then
     gh release download "$tag" --pattern development.json --output previous.json
     before=$(jq -er '.commit | select(test("^[a-f0-9]{40}$"))' previous.json)
-    if [[ "${1:-}" == "--refresh-releases" ]]; then
-      jq -e --arg v "$TAG" 'any(.releases[]; .tag_name == $v and (.assets | length > 0))' development.json >/dev/null
-      [[ "$(jq -r .commit development.json)" == "$before" ]]
-      if cmp -s development.json previous.json; then exit 0; fi
-    else
-      status=$(gh api "repos/$GH_REPO/compare/$before...$GITHUB_SHA?per_page=1" --jq .status)
+    if [[ "$before" != "$GITHUB_SHA" ]]; then
+      status=$(gh api "$repo/compare/$before...$GITHUB_SHA?per_page=1" --jq .status)
       if [[ "$status" == behind ]]; then exit 0; fi
-      [[ "$status" == ahead || "$status" == identical ]]
+      [[ "$status" == ahead ]]
     fi
-  fi
-  if ! gh release upload "$tag" development.json --clobber; then
-    if [[ -s previous.json ]]; then
-      mv previous.json development.json
-      gh release upload "$tag" development.json
-    fi
-    exit 1
   fi
 else
-  gh release create "$tag" development.json --target "$GITHUB_SHA" --prerelease --latest=false \
-    --title 'AuraBot 开发版更新清单' --notes '仅用于开发版检查更新。安装请使用 README 中的源码压缩包地址。'
+  release=''
+fi
+gh api "$repo/releases?per_page=100" --paginate --slurp > release-pages.json
+site=$(mktemp -d "$RUNNER_TEMP/aurabot-site.XXXXXXXX")
+node .github/scripts/update-pages.mjs "$site"
+manifest="$site/v2/development.json"
+if [[ -z "$release" ]]; then
+  gh release create "$tag" "$manifest" --target "$GITHUB_SHA" --prerelease --latest=false --title "$title" --notes "$notes"
+else
+  if ! cmp -s "$manifest" previous.json; then
+    if ! gh release upload "$tag" "$manifest" --clobber; then
+      if [[ -s previous.json ]]; then
+        cp previous.json development.json
+        gh release upload "$tag" development.json
+      fi
+      exit 1
+    fi
+  fi
+  if [[ "$(jq -r .name <<<"$release")" != "$title" ]]; then
+    gh release edit "$tag" --prerelease --title "$title" --notes "$notes"
+  fi
 fi
 gh release download "$tag" --pattern development.json --output verified.json
-cmp development.json verified.json
+cmp "$manifest" verified.json
+echo "site=$site" >> "$GITHUB_OUTPUT"

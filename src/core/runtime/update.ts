@@ -1,3 +1,5 @@
+import { developmentManifest, legacyManifest, releaseManifest, releaseRows, withFallback } from './update-index.ts'
+export { developmentManifest } from './update-index.ts'
 import { isStableV2Tag } from './release-policy.ts'
 
 const VERSION = /^\d+\.\d+\.\d+(?:-[\da-z-]+(?:\.[\da-z-]+)*)?(?:\+[\da-z.-]+)?$/i
@@ -31,7 +33,6 @@ export function compareVersions(a: string, b: string) {
 const repo = 'aureth-labs/dsh-aurabot'
 const web = 'https://github.com/' + repo
 const api = 'https://api.github.com/repos/' + repo
-export const developmentManifest = web + '/releases/download/v2-development/development.json'
 export const validCommit = (v: unknown): v is string => typeof v === 'string' && /^[a-f0-9]{40}$/.test(v)
 type Channel = 'development' | 'stable' | 'source'
 interface Options {
@@ -111,23 +112,35 @@ export function createUpdateChecker({
         }
       }
       if (mode === 'stable') {
-        const rows = await read(api + '/releases?per_page=100') as { tag_name: string; draft: boolean; prerelease: boolean }[]
+        const rows = await withFallback(signal,
+          async () => releaseRows(await read(releaseManifest)),
+          () => withFallback(signal, async () => {
+            const releases = await read(api + '/releases?per_page=100')
+            if (!Array.isArray(releases)) throw Error('发行列表格式错误')
+            return releases
+          }, async () => releaseRows(await read(legacyManifest))),
+        )
         const latest = rows
           .filter((r) => !r.draft && !r.prerelease && isStableV2Tag(r.tag_name))
           .map((r) => r.tag_name.slice(1)).sort(compareVersions).at(-1)
         if (!latest) return { ...result, message: '暂无 V2 稳定版' }
         return { ...result, latest, newer: compareVersions(latest, pkg.version) > 0, releases: web + '/releases/tag/v' + latest }
       }
-      const data = await read(developmentManifest) as {
-        name: string; version: string; commit: string; size: number; sha256: string
-        history?: { sha: string; subject: string }[]
+      const snapshot = async (url: string) => {
+        const data = await read(url) as {
+          name: string; version: string; commit: string; size: number; sha256: string
+          history?: { sha: string; subject: string }[]
+        }
+        const { commit, version, size, sha256 } = data
+        if (data.name !== pkg.name || !validCommit(commit) || typeof version !== 'string' ||
+            !version.startsWith('2.') || !VERSION.test(version) ||
+            !Number.isSafeInteger(size) || size < 1 || size > 128 * 1024 * 1024 ||
+            typeof sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(sha256))
+          throw Error('开发版清单格式错误')
+        return data
       }
+      const data = await withFallback(signal, () => snapshot(developmentManifest), () => snapshot(legacyManifest))
       const { commit: target, version, size, sha256 } = data
-      if (data.name !== pkg.name || !validCommit(target) || typeof version !== 'string' ||
-          !version.startsWith('2.') || !VERSION.test(version) ||
-          !Number.isSafeInteger(size) || size < 1 || size > 128 * 1024 * 1024 ||
-          typeof sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(sha256))
-        throw Error('开发版清单格式错误')
       const next = {
         ...result, latest: version, commit: target, size, sha256,
         download: web + '/archive/' + target + '.tar.gz',

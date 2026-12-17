@@ -581,10 +581,10 @@ export function createDangerGuard({
   async function preExecute(exec, next) {
     if (disposed) return { kind: 'deny', reason: '插件已卸载，取消旧工具调用。' }
 
-    if (String(exec?.name || '') === 'spawn_teammate') {
+    if (['subagent', 'subagent_fork', 'spawn_teammate', 'spawn_agent'].includes(String(exec?.name || ''))) {
       const chatId = chatOfSession ? String(chatOfSession(exec.agent?.session?.id) || '') : ''
       if (chatId && !isOwnerRoom(getConfig?.() ?? {}, chatId)) {
-        log?.warn?.(`已拦下 spawn_teammate（${chatId}）`)
+        log?.warn?.(`已拦下 ${exec.name}（${chatId}）`)
         return { kind: 'deny', reason: '只有主人私聊才能创建成员。' }
       }
     }

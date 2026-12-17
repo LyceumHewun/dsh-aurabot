@@ -89,6 +89,19 @@ test('后台模型调用也会切分长图，并隔离被宿主拒绝的附件',
   assert.ok(content.every((p) => p.data !== bad.data))
 })
 
+test('三个媒体选项互相独立，关闭长图分段仍能处理 GIF，反之亦然', { skip: !findFfmpeg() }, async () => {
+  const config = { splitLongImages: false, processVideo: false }
+  const { harness } = enable(echo, config)
+  const preview = (data) => modelPreviews(harness, data, { ...previewLimits(null), slots: 6 })
+  const long = png(200, 5000)
+  const gif = animation()
+  assert.equal((await preview(long)).length, 1)
+  assert.match((await preview(gif))[0].note, /关键帧/)
+  Object.assign(config, { splitLongImages: true, autoConvertInbound: false })
+  assert.equal((await preview(long)).length, 3)
+  assert.doesNotMatch((await preview(gif))[0].note || '', /关键帧/)
+})
+
 test('长图分段覆盖首尾，横竖方向都重叠，有限张数下不裁掉尾部', () => {
   for (const vertical of [true, false]) {
     const axis = vertical ? 'top' : 'left'

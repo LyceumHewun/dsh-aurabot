@@ -1,4 +1,6 @@
+import { createPlatformAccountBackend } from '../../../../packages/modules/bilibili/protocol-client.ts'
 import { caller } from '../../llm/caller.ts'
+import { personaHeader } from '../../../persona/frontmatter.ts'
 import { requestTurn } from '../../pipeline/turn-request.ts'
 import { PERSONA_MEMORY_MODULE } from '../privileged.ts'
 import { hostPage } from './page.ts'
@@ -438,7 +440,16 @@ export function createPluginContext(
       api.turnReminder ? api.turnReminder(chatId, text) : () => {},
   })
   value('prompt', addReminder)
-  value('rule', (fn: any) => api.rule(fn))
+  value('rule', (entry: any) => {
+    if (typeof entry !== 'string') return api.rule(entry)
+    const markdown = entry.replace(/^\uFEFF/, '')
+    const header = /^---[ \t]*\r?\n---[ \t]*(?:\r?\n|$)/.exec(markdown) ?? personaHeader(markdown)
+    if (!header && /^---[ \t]*(?:\r?\n|$)/.test(markdown))
+      throw new Error('系统规则 Markdown 的元信息缺少结束分隔线 ---')
+    const body = markdown.slice(header?.[0].length ?? 0).trim()
+    // 以独立段落加入，避免系统规则的列表符号改变 Markdown 结构。
+    return body ? api.rule('\n' + body + '\n') : () => {}
+  })
 
   value('proactive', api.proactive)
   value('background', { think: api.think, cooldown: api.thinkCooldown })
@@ -457,6 +468,7 @@ export function createPluginContext(
   value('tempDir', (...parts: string[]) => api.tempDir(...parts))
   value('dataDir', (...parts: string[]) => api.dataDir(...parts))
 
+  value('createPlatformAccountBackend', () => createPlatformAccountBackend(ctx))
   getter('platformAccounts', () => {
     const accounts = services?.get<NonNullable<PluginContext['platformAccounts']>>('platform-accounts')
     if (!accounts) return undefined

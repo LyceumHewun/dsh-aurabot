@@ -10,7 +10,7 @@ import { currentPersona, personaNow, personaDataDir, savePersona } from '../../s
 import { createMemoryStore } from '../helpers/memory-engine.js'
 import { removeSeededOwnerFacts } from '../../packages/modules/memory/owner-facts.ts'
 
-test('同一位主人并发发来私聊和群聊，各自的提示词取对应角色卡', async (t) => {
+test('同一位主人并发发来私聊和群聊，统一使用实例角色卡', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'aurabot-persona-bind-'))
   const previous = process.env.AURABOT_DATA_DIR
   process.env.AURABOT_DATA_DIR = dir
@@ -29,6 +29,7 @@ test('同一位主人并发发来私聊和群聊，各自的提示词取对应�
       dataOwner: 'dafeiyu',
       current: 'dafeiyu',
       bindings: [
+        { platform: bot.platform, botId: bot.id, persona: 'xiaohui' },
         { platform: bot.platform, botId: bot.id, type: 'user', id: 'owner', persona: 'xiaohui' },
         { platform: bot.platform, type: 'group', id: 'lobby', persona: 'dafeiyu' },
       ],
@@ -67,7 +68,7 @@ test('同一位主人并发发来私聊和群聊，各自的提示词取对应�
     ),
   )
   assert.deepEqual(seen.map(([type, name]) => [type, name]).sort(), [
-    ['group', '小鲸鱼'],
+    ['group', '小绘精灵'],
     ['private', '小绘精灵'],
   ])
   assert.match(seen.find((row) => row[0] === 'private')[2], /星庇所/)
@@ -84,7 +85,7 @@ test('同一位主人并发发来私聊和群聊，各自的提示词取对应�
     userId: 'someone-else',
     content: '你叫什么名字？',
   })
-  assert.equal(seen.at(-1)[1], '小鲸鱼')
+  assert.equal(seen.at(-1)[1], '小绘精灵')
   const stores = new Map()
   const memory = (id) => {
     if (!stores.has(id)) {

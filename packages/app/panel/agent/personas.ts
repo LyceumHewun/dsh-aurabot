@@ -29,7 +29,8 @@ import {
   personaHeader,
 } from '../../../../src/persona/frontmatter.ts'
 import { bindingKey, type PersonaTarget } from '../../../../src/persona/bindings.ts'
-import { linkSync, mkdirSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
+import { fileDigest } from '../../../../src/core/module/market/fingerprint.ts'
+import { existsSync, lstatSync, readFileSync, renameSync, linkSync, mkdirSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 
@@ -113,18 +114,33 @@ export function registerPersonaRoutes({
       throw new Error('人设图已变化，请重新解析')
     return { ok: true, text, imageHash }
   })
+  function cardStatus(id: string, upstream: string) {
+    if (!isValidPersonaId(id)) return { installed: false, update: false }
+    const folder = join(personaDir(), id)
+    const file = join(folder, id + '.md')
+    if (!existsSync(folder)) return { installed: false, update: false }
+    try {
+      if (lstatSync(folder).isDirectory()) {
+        const source = JSON.parse(readFileSync(join(folder, '.aurabot-source.json'), 'utf8'))
+        const digest = fileDigest(file)
+        if (source.id === id && digest && source.localSha256 === digest && source.sha256)
+          return { installed: true, update: source.sha256 !== upstream, installedSha256: source.sha256 }
+      }
+    } catch {}
+    return { installed: true, update: false, modified: true }
+  }
   route('/persona/market', async (req) => {
     const force = query(req).force === '1'
     const info =
       typeof community.listMarketPersonasInfo === 'function'
         ? await community.listMarketPersonasInfo(force)
         : { cards: await community.listMarketPersonas(force), generatedAt: '' }
-    const local = new Set(listPersonas().map((p) => p.id))
+    listPersonas()
     return {
       ok: true,
       current: getConfig().persona.current,
       generatedAt: info.generatedAt || '',
-      cards: info.cards.map((card) => ({ ...card, installed: local.has(card.id) })),
+      cards: info.cards.map((card) => ({ ...card, ...cardStatus(card.id, card.sha256) })),
     }
   })
   route('/persona/market/preview', async (req) => {
@@ -132,7 +148,7 @@ export function registerPersonaRoutes({
     return { ok: true, raw: (await community.personaFile(id, sha256)).raw }
   })
   const conflict = { ok: false as const, message: '本机已有这个 ID 的人格，请换一个 ID' }
-  function storeCard(base: string, raw: string, displayName: string, allowCopy: boolean) {
+  function storeCard(base: string, raw: string, displayName: string, allowCopy: boolean, market?: { sha256: string; from?: string }) {
     const parsed = parsePersona('', raw)
     if (!parsed.body) throw Error('人格正文为空')
     let installed = raw
@@ -147,7 +163,14 @@ export function registerPersonaRoutes({
     const root = personaDir()
     let localId = base
     let folder = join(root, localId)
-    for (let number = 2; ; number++) {
+    const updating = !!market?.from
+    if (market) {
+      const state = cardStatus(base, market.sha256)
+      if (state.modified) return { ok: false as const, message: '本地人格已修改或同名，未覆盖。可另存为副本。' }
+      if (updating && state.installedSha256 !== market.from) return conflict
+      if (state.installed && !updating) return conflict
+    }
+    if (!updating) for (let number = 2; ; number++) {
       try {
         mkdirSync(folder)
         break
@@ -162,7 +185,15 @@ export function registerPersonaRoutes({
     const tmp = join(root, '.' + randomUUID() + '.tmp')
     try {
       writeFileSync(tmp, installed, { flag: 'wx' })
-      linkSync(tmp, join(folder, localId + '.md'))
+      const file = join(folder, localId + '.md')
+      if (updating) renameSync(tmp, file)
+      else linkSync(tmp, file)
+      if (market) {
+        const metadata = join(folder, '.aurabot-source.json')
+        const source = { id: base, sha256: market.sha256, localSha256: fileDigest(file) }
+        writeFileSync(tmp + '.json', JSON.stringify(source), { flag: 'wx' })
+        renameSync(tmp + '.json', metadata)
+      }
     } catch (error) {
       try {
         rmdirSync(folder)
@@ -172,6 +203,7 @@ export function registerPersonaRoutes({
       throw error
     } finally {
       rmSync(tmp, { force: true })
+      rmSync(tmp + '.json', { force: true })
     }
     return { ok: true as const, localId, parsed }
   }
@@ -190,7 +222,7 @@ export function registerPersonaRoutes({
 
   route('/persona/market/install', async (req, res) => {
     if (!personaPost(req, res)) return
-    const { id, sha256, localId: requestedId } = await readBody(req)
+    const { id, sha256, localId: requestedId, from } = await readBody(req)
     const base = requestedId === undefined ? id : requestedId
     if (
       typeof base !== 'string' ||
@@ -200,7 +232,7 @@ export function registerPersonaRoutes({
       return { ok: false, message: '请输入有效的本机人格 ID' }
     if (requestedId !== undefined && readPersona(base)) return conflict
     const { card, raw } = await community.personaFile(id, sha256, 'install')
-    const result = storeCard(base, raw, card.name, requestedId === undefined)
+    const result = storeCard(base, raw, card.name, false, requestedId === undefined ? { sha256, from } : undefined)
     if (!result.ok) return result
     const { localId, parsed } = result
     const refUrls = normalizeReferenceImages([
@@ -311,11 +343,9 @@ export function registerPersonaRoutes({
       typeof platform !== 'string' ||
       !platform.trim() ||
       platform.length > 128 ||
-      (botId !== undefined && (typeof botId !== 'string' || botId.length > 256)) ||
-      (type !== undefined && !['private', 'group', 'channel', 'user'].includes(type)) ||
-      (type ? typeof id !== 'string' || !id.trim() || id.length > 512 : id !== undefined)
+      typeof botId !== 'string' || !botId.trim() || botId.length > 256 || type !== undefined || id !== undefined
     )
-      return { ok: false, message: '请选择平台并填写有效的目标' }
+      return { ok: false, message: '请绑定机器人实例，不能单独绑定用户或频道' }
     if (
       persona !== null &&
       (typeof persona !== 'string' || safeId(persona) !== persona || !readPersona(persona))
@@ -323,8 +353,7 @@ export function registerPersonaRoutes({
       return { ok: false, message: '角色卡不存在' }
     const scope: PersonaTarget = {
       platform: platform.trim(),
-      ...(botId && { botId }),
-      ...(type && { type, id: id.trim() }),
+      botId,
     }
     const cfg = getConfig()
     const bindings = (cfg.persona.bindings || []).filter(

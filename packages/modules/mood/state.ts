@@ -252,7 +252,10 @@ export function createMood({
       const label = moodLabel(v)
       const style = MOOD_STYLE[label]
       const chatId = typeof chat === 'string' ? chat : chat?.chatId
-      const reason = chatId && s.reasonChat !== String(chatId) ? '' : moodReason(s, v, base())
+      const reason =
+        chatId && s.reasonChat !== String(chatId)
+          ? ''
+          : moodReason(s, v, base())
       const es = emotionState()
       const moodKeys = es.list.map((item) => item.key).join('/')
       const statePart = style

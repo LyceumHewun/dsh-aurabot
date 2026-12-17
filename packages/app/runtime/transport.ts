@@ -1,3 +1,4 @@
+import { inRange } from '../../../src/core/bot/adapter-range.ts'
 import { renderComponents } from '../../../src/core/module/context/application.ts'
 import { currentSendSession } from '../../../src/core/bot/send-events.ts'
 import { sandboxAdapterId } from '../../../src/core/bot/sandbox.ts'
@@ -132,6 +133,11 @@ export function createTransport({
   const allowed = (_bot: Pick<BotLike, 'platform' | 'id'>): boolean =>
     !closed && getConfig().enabled
 
+  function accepts(bot: BotLike, type: string, id: string) {
+    const instance = adapterRegistry.instanceOf(bot.platform, bot.id) || bot.id
+    return inRange(getConfig().adapterRanges?.[instance], type, id)
+  }
+
   function hasOwner(bot: BotLike) {
     const instance = adapterRegistry.instanceOf(bot.platform, bot.id)
     if (instance === sandboxAdapterId) return true
@@ -159,7 +165,7 @@ export function createTransport({
   async function dispatchInbound(bot: BotLike, message: InboundMessage, fromAdapter = false) {
     let slot: ReturnType<typeof reserve> | undefined
     try {
-      if (!allowed(bot)) return
+      if (!allowed(bot) || !accepts(bot, message.type, message.channelId)) return
       const gate = getConfig().inboundAccess
       const code = message.content?.trim() || toText(message.elements ?? []).trim()
       if (/^AB-[a-f0-9]{20}$/i.test(code)) {
@@ -261,7 +267,7 @@ export function createTransport({
           log.warn('引用记录不可用', String(error))
         }
       }
-      if (!allowed(bot)) return
+      if (!allowed(bot) || !accepts(bot, message.type, message.channelId)) return
       const actor = { type: message.type, channelId: message.channelId, userId: message.userId }
       const session = inboundSession(bot, message, pipeline, quote, authority, (userId, level) =>
         directory.authorize(scope, actor, userId, level),
@@ -316,6 +322,10 @@ export function createTransport({
       try {
         if (!allowed(bot) || !hasOwner(bot)) return
         const notice = platformNotice(event, payload, bot)
+        const raw = payload as { channelId?: string; type?: string; guildId?: string }
+        const channel = notice?.channelId || raw?.channelId || notice?.guildId || raw?.guildId
+        const kind = notice?.type || raw?.type
+        if ((channel || kind === 'private' || kind === 'group' || kind === 'channel') && !accepts(bot, kind || 'channel', String(channel || ''))) return
         if (event === 'chat-notice') {
           const chat = payload as { action?: string; channelId: string; type: string; value: string }
           if (
@@ -405,6 +415,7 @@ export function createTransport({
         instanceId:
           instanceId &&
           oneBotAccountId(instanceId, getConfig().modules[oneBotModule]?.legacyOneBotInstances),
+        inRange: (type, id) => accepts(wrapped, type, id),
         events: sendEvents,
         error: (message) => log.error(message),
         allowed: () =>

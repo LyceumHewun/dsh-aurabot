@@ -47,6 +47,7 @@ interface Room {
 }
 interface Options {
   turn: symbol
+  allowTool?: (name: string) => boolean
   refresh?: () => void
   current?: () => boolean
 }
@@ -125,11 +126,14 @@ export function createChatTools(getConfig, collect, note) {
       const cfg = getConfig()
       const participants = where.session?.participantRanks
       const ranks = participants?.length ? participants : [where.session?.authority]
-      const entries: Entry[] = collect(
+      const collected: Entry[] = collect(
         where,
         native,
         (rec) => (!only || rec === only) && permitted(rec),
       )
+      // Filter before building both the visible list and the deferred catalog.
+      const allow = options?.allowTool
+      const entries = allow ? collected.filter(({ tool }) => allow(tool.name)) : collected
       if (
         where.chat?.kind === 'system' ||
         ranks[0] == null ||

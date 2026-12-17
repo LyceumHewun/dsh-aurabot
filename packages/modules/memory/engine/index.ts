@@ -534,7 +534,6 @@ export function createMemoryStore({
             m.meta?.title === meta?.title)) &&
         String(m.about || '') === String(about || '') &&
         (m.scope === 'group') === (scope === 'group') &&
-        (scope !== 'group' || m.selfId === selfId) &&
         String(m.chatId || '') === String(chatId || '') &&
         (source !== 'said' || m.source === 'said') &&
         (m.status || 'fact') === (status || 'fact') &&

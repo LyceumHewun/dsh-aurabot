@@ -96,6 +96,8 @@ function fixture({ authority = 5, recent = [], uploadBytes = 0, bots, source, pr
     },
     rule: () => {},
   }
+  const folder = mkdtempSync(join(tmpdir(), 'aurabot-sticker-instance-'))
+  api.dataDir = (...parts) => join(folder, ...parts)
   const reminders = []
   let prompt
   api.on = (name, handler) => { if (name === 'prompt') prompt = handler }
@@ -177,7 +179,7 @@ test('同一账号经过聊天层和插件视图后，已挂载的收藏工具�
   assert.equal(again.ok, true, again.message)
   registered = new Proxy({ ...bot, selfId: '456' }, {})
   assert.equal((await save.execute({})).ok, false)
-  assert.equal(f.libraryOf(registered).library().items.length, 0)
+  assert.ok(f.libraryOf(registered).library().items.length > 0)
 })
 
 test('下载表情途中切换账号，收藏工具不能写入任何一个账号', async () => {

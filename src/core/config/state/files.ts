@@ -244,7 +244,7 @@ function transaction<T>(
           entries.get(key) ||
           (candidate && !used.has(candidate.uuid)
             ? candidate
-            : { id, instance, uuid: randomUUID() })
+            : { id, instance, uuid: UUID.test(instance) && !used.has(instance) ? instance : randomUUID() })
         used.add(entry.uuid)
         next.set(key, entry)
         if (!entries.has(key) || !isDeepStrictEqual(parse(file(entry)), value)) put[key] = value

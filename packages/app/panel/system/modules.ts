@@ -118,7 +118,9 @@ export function registerModuleRoutes({
     const rows = old.instances || []
     if (instance && !rows.some((row) => row.id === instance))
       return { ok: false, message: '原实例已移除' }
-    const key = 'copy-' + randomUUID().slice(0, 8)
+    const sourceId = instance ? instanceKey(id, instance) : id
+    const range = mod.kind === 'adapter' && cfg.adapterRanges?.[sourceId]
+    const key = mod.kind === 'adapter' ? randomUUID() : 'copy-' + randomUUID().slice(0, 8)
     const config = structuredClone({
       ...mod.defaults,
       ...instanceSettings(old, mod.settings, instance),
@@ -129,13 +131,15 @@ export function registerModuleRoutes({
       const botIds = new Set<string>(
         Array.isArray(currentMod.instanceBotIds) ? currentMod.instanceBotIds : [],
       )
-      if (!currentMod.baseDisabled) botIds.add(id)
       botIds.add(instanceKey(id, key))
       modules[id] = { ...currentMod, instanceBotIds: [...botIds] }
     }
     setConfig({
       ...cfg,
       modules,
+      ...(range && {
+        adapterRanges: { ...cfg.adapterRanges, [instanceKey(id, key)]: structuredClone(range) },
+      }),
       ext: {
         ...cfg.ext,
         [id]: {
@@ -185,7 +189,7 @@ export function registerModuleRoutes({
     if (req.method !== 'POST') return { ok: false, message: '请使用 POST' }
     const b = await readBody(req)
     return {
-      ...((await community.installScript(String(b.id || ''), String(b.sha256 || ''))) as Record<
+      ...((await community.installScript(String(b.id || ''), String(b.sha256 || ''), b.from)) as Record<
         string,
         any
       >),

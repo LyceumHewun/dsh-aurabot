@@ -282,3 +282,17 @@ test('逐个列出用途，只展开所选工具，组内其余工具能直接�
   assert.ok(room.get('aura-tool-extra'))
   assert.ok(room.get('aura-tool-act_one'))
 })
+
+test('主会话限制同时作用于工具目录、展开和直接调用', async () => {
+  const { registry, where } = setup()
+  const tools = registry.chatTools(where, false, {
+    turn: Symbol(), allowTool: name => !name.endsWith('_one'),
+  })
+  assert.ok(!tools.some(t => t.name === 'aura-tool-base_one'))
+  const catalog = tools.find(t => t.name === loader)
+  assert.doesNotMatch(catalog.description, /act_one/)
+  assert.equal((await catalog.execute({ tools: ['act_one'] })).ok, false)
+  const direct = deferredChatTools(tools).map(t => t.name)
+  assert.ok(!direct.includes('aura-tool-act_one'))
+  assert.ok(direct.includes('aura-tool-act_two'))
+})

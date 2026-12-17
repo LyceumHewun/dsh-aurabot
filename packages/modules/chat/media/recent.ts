@@ -87,6 +87,14 @@ export function createRecentMedia({ file, log }: Options = {}) {
         (item) => !userId || item.userId === String(userId),
       )
     },
+    discard(chatId: string, ids: Set<string>) {
+      const items = chats.get(chatId)
+      if (!items) return
+      const kept = items.filter(item => item.messageId && !ids.has(String(item.messageId)))
+      if (kept.length) chats.set(chatId, kept)
+      else chats.delete(chatId)
+      save()
+    },
     clear(chatId: string) {
       if (chats.delete(String(chatId))) save()
     },

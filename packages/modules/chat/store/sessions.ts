@@ -1,3 +1,5 @@
+import { combineBatch, type Batch, type RejectionRecord } from '../session/rejection.ts'
+import { sessionKey } from '../context/context.ts'
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import {
   isPrivateRoom,
@@ -20,6 +22,8 @@ interface SessionMap {
   bindings?: Record<string, HarnessBinding>
   memoryCutoffs?: Record<string, number>
   accountRooms?: boolean
+  rejected?: Record<string, RejectionRecord>
+  archiveAccounts?: Record<string, string>
 }
 
 function readMap(file: string): SessionMap {
@@ -108,14 +112,62 @@ export function createSessionStore({ getConfig, scope }: CreateSessionStoreOptio
     const at = Number(time) || 0
     return !isBeforeMemoryReset(chatId, uid, at < 1e12 ? at * 1000 : at)
   }
+  // 每个 hub 只管理本实例的聊天；写入时重读整个映射，避免覆盖其它机器人的改动。
+  // 首次连接时记录外置旧档案命名空间；换号后仍沿用。新实例由 UUID 隔离。
+  let namespace = ''
+  function archiveNamespace(selfId?: string) {
+    if (namespace) return namespace
+    if (!scope?.botId || !selfId) return 'account:' + (selfId || '')
+    const key = JSON.stringify([scope.platform, scope.botId])
+    if (/@[0-9a-f-]{36}$/.test(scope.botId)) return namespace = 'instance:' + key
+    const state = map()
+    if (!state.archiveAccounts?.[key]) {
+      ;(state.archiveAccounts ??= {})[key] = selfId
+      saveMap(state)
+    }
+    return namespace = 'account:' + state.archiveAccounts[key]
+  }
+  let rejected: Map<string, RejectionRecord> | undefined
+  const empty: RejectionRecord = { failures: 0, ids: [], evidence: [] }
+  function rejection(chatId: string) {
+    rejected ??= new Map(Object.entries(map().rejected || {}))
+    return rejected.get(chatId) ?? empty
+  }
+  function excluded(chatId: string, id: unknown) {
+    return !!id && rejection(chatId).ids.includes(String(id))
+  }
+  function rejectInput(chatId: string, key: string, batch: Batch) {
+    const state = map()
+    const entry = state.chats[chatId]
+    if (!entry || sessionKey(entry.sessionId) !== key) return
+    const previous = rejection(chatId)
+    const next = { ...combineBatch(previous, batch), failures: previous.failures + 1 }
+    ;(state.rejected ??= {})[chatId] = next
+    // 使被拒绝的宿主会话失效。保留其他会话、排队中的消息和已计费用量。
+    delete state.chats[chatId]
+    if (state.bindings) delete state.bindings[key]
+    saveMap(state)
+    rejected!.set(chatId, next)
+    return { sessionId: entry.sessionId, failures: next.failures }
+  }
+  function accepted(chatId: string, key: string) {
+    const record = rejection(chatId)
+    if (!record.failures) return
+    const state = map()
+    if (sessionKey(state.chats[chatId]?.sessionId) !== key) return
+    const next = { ...record, failures: 0 }
+    ;(state.rejected ??= {})[chatId] = next
+    saveMap(state)
+    rejected!.set(chatId, next)
+  }
   function filterHistory(chatId, messages) {
     return messages.filter(
-      (message) => message && historyVisible(chatId, message.userId, message.createdAt),
+      (message) => message && !excluded(chatId, message.id) && historyVisible(chatId, message.userId, message.createdAt),
     )
   }
 
   return {
-    pnow,
+    pnow, archiveNamespace, rejection, excluded, rejectInput, accepted,
     mapFile,
     map,
     saveMap,

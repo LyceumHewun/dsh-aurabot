@@ -4,6 +4,7 @@ import type { ImageProviders } from '../../../src/core/service/image-providers.t
 export { customRequest, isSingleReferenceOnly, isUnsupportedReference } from './http.ts'
 import { lstatSync, readFileSync } from 'node:fs'
 import { paintingPath } from './paintings.ts'
+import { generationReference } from '../../../src/core/message/media/generation-reference.ts'
 import { mimeOf } from '../../../src/core/message/media/inspect.ts'
 import { drawFormat, gifError, gifSizeFor, gifFrameCount } from './format.ts'
 import { imageToolBlock } from '../../../src/core/message/media/img.ts'
@@ -156,18 +157,21 @@ export function createImageGen({
     const c = { ...config, size: requestedSize || imageSizeFor(shape, config) }
     c.gif = gif
     if (gif && !requestedSize) c.size = gifSizeFor(shape, config)
-    const refs = images ?? (image ? [image] : [])
+    const sources = images ?? (image ? [image] : [])
     const refLimit = 8
     if (
-      !Array.isArray(refs) ||
-      refs.length > refLimit ||
-      refs.some((buf) => !Buffer.isBuffer(buf) || !String(mimeOf(buf)).startsWith('image/'))
+      !Array.isArray(sources) ||
+      sources.length > refLimit ||
+      sources.some((buf) => !Buffer.isBuffer(buf) || !String(mimeOf(buf)).startsWith('image/'))
     )
       throw new Error(`参考图须为最多 ${refLimit} 张可用图片`)
     if (image != null && (!Buffer.isBuffer(image) || !String(mimeOf(image)).startsWith('image/')))
       throw new Error('参考图不是可用的图片')
+    if (sources.length && c.img2img === false) throw new Error('参考图功能已关闭')
+    const refs: Buffer[] = []
+    for (const source of sources)
+      refs.push(await generationReference(source, cfg.local?.ffmpegPath, refs.length + 1))
     image = refs[0] || null
-    if (image && c.img2img === false) throw new Error('参考图功能已关闭')
 
     if (legacy(c) && !local?.active('image') && upstream && !image && !gif) {
       const full = [c.stylePrompt, prompt].filter(Boolean).join('，')

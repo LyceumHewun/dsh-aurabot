@@ -50,7 +50,7 @@ test('group replies follow the confirmed bot account across personas under each 
     assert.equal(await hint(), '')
     assert.equal(await hint('group:B'), '')
     cfg.memory.sharing = 'groups'
-    assert.equal(await hint(undefined, 'account-2'), '')
+    assert.match(await hint(undefined, 'account-2'), /下午三点/)
     assert.match(await hint(undefined, selfId, 'other'), /下午三点/)
     assert.match(await hint(undefined, selfId, 'other'), /fish/)
     cfg.group.ownerBrief.groups = ['B']

@@ -51,6 +51,9 @@ export function apply(ctx, config) {
   ctx.command('echo <value:text>').alias('回声').action(({ session }, value) => session.send('echo: ' + value))
   ctx.tool(() => ctx.defineTool({ name: 'echo_tool', description: '回声', execute: async () => ({ ok: true }) }), ['echo_tool'])
   ctx.rule(() => '你会说回声')
+  ctx.rule('\\uFEFF---\\r\\nname: hidden-example\\r\\n---\\r\\n# 测试规则\\r\\n\\r\\n示例正文')
+  ctx.rule('---\\n---\\n空文件头正文\\n---\\n保留分隔线')
+  ctx.rule('撤销的规则')()
   ctx.server.get('/hi', () => ({ ok: true, hi: config.greet }))
   return { shout: s => String(s).toUpperCase() }
 }`
@@ -273,6 +276,19 @@ test('模块接管消息、改写回复、加命令；她的规则里有模块�
   assert.ok(agent.tools.has('aura-tool-organize_memory'))
 })
 
+test('静态系统规则只注入一次 Markdown 正文，保留段落并支持撤销', () => {
+  for (const kind of ['private', 'social', 'group_owner']) {
+    const render = fake.variables.get('aurabot_rules_' + kind)
+    for (let i = 0; i < 2; i++) {
+      const text = render()
+      assert.match(text, /\n# 测试规则\r?\n\r?\n示例正文/)
+      assert.match(text, /空文件头正文\n---\n保留分隔线/)
+      assert.doesNotMatch(text, /hidden-example|撤销的规则/)
+      assert.equal(text.split('示例正文').length, 2)
+    }
+  }
+})
+
 test('面板里关掉可选内置模块可启停，内置核心模块锁定不可关闭', async () => {
   await fake.call('/save', {
     modules: {
@@ -316,9 +332,11 @@ test('替换版写坏了：先用回内置的，面板看得到报错', async ()
 test('安全模式：自己写的一个都不加载，内置的回来', async () => {
   await fake.call('/save', { safeMode: true })
   assert.equal((await mod('echo')).running, null)
+  assert.doesNotMatch(fake.variables.get('aurabot_rules_private')(), /示例正文/)
   assert.equal((await mod('video')).running, 'builtin')
   await fake.call('/save', { safeMode: false })
   assert.equal((await mod('echo')).running, 'user')
+  assert.equal(fake.variables.get('aurabot_rules_private')().split('示例正文').length, 2)
   assert.equal((await mod('video')).running, 'user')
 })
 

@@ -295,7 +295,7 @@ test('添加机器人保存账号与人格，私聊验证后再绑定主人，�
   assert.deepEqual(cfg.inboundAccess.privateUsers, [])
   assert.equal(cfg.chatModels.pendingBots[main.instance].model, 'sample')
   assert.notEqual(cfg.model.model, 'sample')
-  assert.equal(main.instance, 'transport')
+  assert.match(main.instance, /^transport@[0-9a-f-]{36}$/)
   assert.equal(writes, 1)
   assert.deepEqual(cfg.owners, [])
   assert.equal((await create({})).instance, main.instance)
@@ -307,7 +307,8 @@ test('添加机器人保存账号与人格，私聊验证后再绑定主人，�
   })
   assert.notEqual(second.instance, main.instance)
   assert.equal(writes, 2)
-  assert.equal(cfg.ext.transport.instances[0].config.token, 'second')
+  assert.equal(cfg.ext.transport.instances[0].config.token, 'first')
+  assert.equal(cfg.ext.transport.instances[1].config.token, 'second')
   const role = (botId) => boundPersona(cfg, { platform: 'sample', botId, type: 'private', id: 'a' })
   assert.equal(role(main.instance), cards[0].id)
   assert.equal(role(second.instance), cards[1].id)
@@ -402,15 +403,15 @@ test('B站扫码从面板建号，凭据留在服务端并绑定到对应实例'
   authorize([{ appId: '42', appSecret: 'synthetic-cookie' }])
   await new Promise((resolve) => setImmediate(resolve))
   const status = await scan('status', ticket)
-  assert.equal(status.instance, id, status.message)
+  assert.match(status.instance, /^adapter-bilibili@[0-9a-f-]{36}$/, status.message)
   const { accountFile, readSession } = await import('../../packages/modules/bilibili/session.ts')
   const file = accountFile('42')
   assert.equal(readSession(file), 'synthetic-cookie')
   assert.ok(!JSON.stringify(cfg).includes('synthetic-cookie'))
-  assert.equal(cfg.ext[id].selfId, '42')
+  assert.equal(cfg.ext[id].instances[0].config.selfId, '42')
   assert.ok(!JSON.stringify(status).includes('synthetic-cookie'))
   assert.ok(!JSON.stringify(await routes.get('/panel/adapters')()).includes('synthetic-cookie'))
-  assert.equal((await invoke('/panel/connect/remove', { instance: id })).ok, true)
+  assert.equal((await invoke('/panel/connect/remove', { instance: status.instance })).ok, true)
   assert.equal(readSession(file), 'synthetic-cookie')
 })
 
@@ -488,7 +489,8 @@ test('扫码授权回调直接启动 AppID 实例，人格可并行保存，只�
   await sync
   const state = await scan('status', ticket)
   assert.equal(state.phase, 'authorized')
-  const instanceKey = id + '@102131053'
+  const instanceKey = state.instance
+  assert.match(instanceKey, /^adapter-qq-official@[0-9a-f-]{36}$/)
   assert.equal(state.appId, '102131053')
   assert.equal(state.instance, instanceKey)
   assert.equal(state.connection, 'connecting')
@@ -521,8 +523,10 @@ test('扫码授权回调直接启动 AppID 实例，人格可并行保存，只�
     requestId: '3'.repeat(32),
     settings: { appId: '102131053', clientSecret: 'new-secret' },
   })
-  assert.match(duplicate.message, /已有机器人实例/)
-  assert.equal(cfg.ext[id].instances.length, 1)
+  assert.equal(duplicate.ok, true)
+  assert.notEqual(duplicate.instance, instanceKey)
+  assert.equal(cfg.ext[id].instances.length, 2)
+  await sync
 })
 
 test('reusable 插件：ext.<id>.instances 里的每个实例各跑一遍 apply', async (t) => {
@@ -773,7 +777,9 @@ test('复用适配器复制所选账号的参数；新实例停用且不返回�
       { key: 'token', type: 'password' },
     ],
   }
+  const range = { mode: 'allow', channels: ['777'], private: false }
   let cfg = {
+    adapterRanges: { [id + '@second']: range },
     ext: {
       [id]: {
         endpoint: 'local-first',
@@ -797,6 +803,12 @@ test('复用适配器复制所选账号的参数；新实例停用且不返回�
   const row = cfg.ext[id].instances.find((item) => item.id === result.instance)
   assert.equal(row.enabled, false)
   assert.deepEqual(row.config, source)
+  assert.match(row.id, /^[0-9a-f-]{36}$/)
+  assert.deepEqual(cfg.modules[id].instanceBotIds, [id + '@' + row.id])
+  const copyRange = cfg.adapterRanges[id + '@' + row.id]
+  assert.deepEqual(copyRange, range)
+  copyRange.channels.push('888')
+  assert.deepEqual(range.channels, ['777'])
   row.config.endpoint = 'changed'
   assert.equal(source.endpoint, 'local-second')
   assert.equal((await copy('missing')).ok, false)

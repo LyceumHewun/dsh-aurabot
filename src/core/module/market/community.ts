@@ -1,3 +1,4 @@
+import { directoryDigest, fileDigest, treeDigest } from './fingerprint.ts'
 import { pluginVersions } from '../../runtime/releases.ts'
 import { dataDir } from '../../store/index.ts'
 import { storageBase } from '../../store/version-root.ts'
@@ -15,7 +16,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { readFile, stat } from 'node:fs/promises'
-import { dirname, join, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { compareVersions } from '../../runtime/update.ts'
 import type { AurabotConfig } from '../../config/index.ts'
 import type { AreaLogger } from '../../support/log/logger.ts'
@@ -39,6 +40,7 @@ export const SOURCE_FILE = '.aurabot-source.json'
 export const SCRIPTS_FILE = '.aurabot-scripts.json'
 
 interface Source {
+  localSha256?: string
   id: string
   version: string
   sha256: string
@@ -59,6 +61,7 @@ interface ModuleStatus {
   description?: string
 }
 interface MarketModules {
+  services?: { get(id: string): unknown }
   isBuiltinAdapter?(id: string): boolean
   status(): ModuleStatus[]
   sync(): Promise<unknown>
@@ -86,7 +89,9 @@ interface Progress {
 function readSource(id: string): Source | undefined {
   if (!ID_RE.test(id)) return
   try {
-    const source = JSON.parse(readFileSync(join(idDir(id), SOURCE_FILE), 'utf8')) as Source
+    const dir = idDir(id)
+    if (!lstatSync(dir).isDirectory() || !lstatSync(join(dir, SOURCE_FILE)).isFile()) return
+    const source = JSON.parse(readFileSync(join(dir, SOURCE_FILE), 'utf8')) as Source
     if (source.id === id && typeof source.version === 'string') return source
   } catch {}
 }
@@ -195,7 +200,19 @@ export function createCommunity({
     return index
   }
 
-  function blocked(index: CommunityIndex, entry: CommunityModuleEntry) {
+  function installedDependencies() {
+    const installed = new Set<string>()
+    for (const { id } of mods.status()) {
+      installed.add(id)
+      installed.add(pluginPackage(id))
+      if (ID_RE.test(id) && existsSync(join(idDir(id), 'package.json'))) {
+        for (const service of readManifest(idDir(id)).manifest?.provides || []) installed.add(service)
+      }
+    }
+    return installed
+  }
+
+  function blocked(index: CommunityIndex, entry: CommunityModuleEntry, installed = installedDependencies()) {
     if (entry.api !== API_VERSION)
       return '需要插件接口 v' + entry.api + '，当前接口为 v' + API_VERSION
     if (compareVersions(entry.minPluginVersion, version) > 0)
@@ -204,24 +221,52 @@ export function createCommunity({
       (r) => r.id === entry.id && r.versions.includes(entry.version),
     )
     if (revoked) return '发行版已撤回：' + revoked.reason
-    const installed = new Set(mods.status().flatMap((m) => [m.id, pluginPackage(m.id)]))
-    const missing = entry.requires?.filter((id) => !installed.has(id))
+    const missing = [...new Set(entry.requires?.filter((id) => !installed.has(id) && !mods.services?.get(id)).map((id) => {
+      const provider = index.entries.find((row) => row.provides?.includes(id))
+      return provider?.displayName || provider?.id || id
+    }))]
     return missing?.length ? '要先装：' + missing.join('、') : ''
+  }
+
+  async function localStatus(entry: CommunityModuleEntry, record?: Source) {
+    if (!record) return ''
+    const dir = idDir(entry.id)
+    let expected = record.localSha256
+    if (!expected) {
+      // Older installs record only the ZIP digest. Never trust the current folder as a baseline.
+      try {
+        const artifact = entry.artifact.sha256 === record.sha256 ? entry.artifact :
+          (await pluginVersions(entry, transport())).find(row => row.version === record.version && row.sha256 === record.sha256)
+        if (artifact) {
+          expected = treeDigest(await download({ ...entry, artifact }, registry(), true))
+          const now = readSource(entry.id)
+          if (now?.sha256 === record.sha256 && now.version === record.version && !now.localSha256)
+            writeFileSync(join(dir, SOURCE_FILE), JSON.stringify({ ...now, localSha256: expected }))
+        }
+      } catch {}
+    }
+    if (!expected) return '无法核验原安装包，已跳过更新'
+    return directoryDigest(dir, SOURCE_FILE) === expected ? '' : '本地已修改，已跳过更新'
   }
 
   async function list({ force = false } = {}) {
     const index = await loadIndex(force)
-    const entries = index.entries.map((entry) => {
-      const installed = readSource(entry.id)?.version || ''
+    const dependencies = installedDependencies()
+    const entries = await Promise.all(index.entries.map(async (entry) => {
+      const record = readSource(entry.id)
+      const installed = record?.version || ''
+      const protectedReason = await localStatus(entry, record)
       return {
         ...entry,
         name: entry.displayName || entry.name,
         installed,
         foreign: !installed && existsSync(idDir(entry.id)),
-        update: Boolean(installed && compareVersions(entry.version, installed) > 0),
-        blocked: blocked(index, entry),
+        modified: Boolean(protectedReason),
+        update: Boolean(installed && !protectedReason && (compareVersions(entry.version, installed) > 0 ||
+          (entry.version === installed && record.sha256 !== entry.artifact.sha256))),
+        blocked: protectedReason || blocked(index, entry, dependencies),
       }
-    })
+    }))
     const revoked = (index.revoked || []).flatMap((r) => {
       const installed = readSource(r.id)?.version
       return installed && r.versions.includes(installed)
@@ -236,9 +281,9 @@ export function createCommunity({
     }
   }
 
-  async function download(entry: CommunityModuleEntry, registryUrl: string) {
+  async function download(entry: CommunityModuleEntry, registryUrl: string, quiet = false) {
     const { url, size, sha256 } = entry.artifact
-    progress = {
+    if (!quiet) progress = {
       id: entry.id,
       name: entry.displayName || entry.name,
       stage: 'download',
@@ -271,7 +316,7 @@ export function createCommunity({
       size,
       verify,
       (received) => {
-        if (progress?.stage === 'download')
+        if (!quiet && progress?.stage === 'download')
           progress.received = Math.max(progress.received, received)
       },
     )
@@ -359,6 +404,9 @@ export function createCommunity({
     if (readManifest(parent).manifest) throw new Error('作者目录已被本地插件占用')
     if (existsSync(target) && (!lstatSync(target).isDirectory() || !readSource(id)))
       throw new Error('这是你自己的文件夹，请先移走它')
+    const baseline = readSource(id)
+    const protectedReason = await localStatus(entry, baseline)
+    if (protectedReason) throw Error(protectedReason)
     const files = await download(entry, catalogUrl)
     progress.stage = 'install'
     const stage = mkdtempSync(join(userDir(), '.install-'))
@@ -397,12 +445,17 @@ export function createCommunity({
           id,
           version: entry.version,
           sha256: entry.artifact.sha256,
+          localSha256: directoryDigest(stage, SOURCE_FILE),
           source: entry.source,
           installedAt: new Date().toISOString(),
         }),
       )
       const upgrading = existsSync(target)
       const previousSwitch = getConfig().modules[id]
+      const current = readSource(id)
+      if (upgrading !== !!baseline || (upgrading && (!current?.localSha256 ||
+          current.sha256 !== baseline.sha256 || directoryDigest(target, SOURCE_FILE) !== current.localSha256)))
+        throw Error('本地插件已变化，未覆盖')
       if (upgrading) renameSync(target, backup)
       let placed = false
       try {
@@ -440,7 +493,7 @@ export function createCommunity({
     return { ok: true, message: '已安装 ' + id + '@' + entry.version }
   }
 
-  const updateMany = (items: { id: string; from: string; to: string }[]) =>
+  const updateMany = (items: { id: string; from: string; to: string; sha256?: string }[]) =>
     exclusive(async () => {
       if (
         !Array.isArray(items) ||
@@ -461,14 +514,16 @@ export function createCommunity({
       const index = await loadIndex(true, catalogUrl)
       const entries = new Map(index.entries.map((entry) => [entry.id, entry]))
       const results = []
-      for (const { id, from, to } of items) {
+      for (const { id, from, to, sha256 } of items) {
         try {
           const entry = entries.get(id)
           if (
             !entry ||
             entry.version !== to ||
             readSource(id)?.version !== from ||
-            compareVersions(to, from) <= 0
+            (sha256 && sha256 !== entry.artifact.sha256) ||
+            compareVersions(to, from) < 0 ||
+            (to === from && (!sha256 || readSource(id)?.sha256 === sha256))
           )
             throw Error('版本已变化，请刷新市场后重新确认')
           await installEntry(index, entry, catalogUrl)
@@ -576,15 +631,13 @@ export function createCommunity({
       const managed = Boolean(record && fileOnDisk)
       const installed = Boolean(fileOnDisk)
       const foreign = Boolean((fileOnDisk || folderExists) && !managed)
-      const update = Boolean(
-        managed &&
-        (record.sha256 !== entry.sha256 ||
-          (entry.version && record.version && compareVersions(entry.version, record.version) > 0)),
-      )
+      const modified = managed && (fileDigest(fileOnDisk) !== record.sha256 || record.filename !== basename(fileOnDisk))
+      const update = managed && !modified && record.sha256 !== entry.sha256
       return {
         ...entry,
         installed,
         managed,
+        modified,
         foreign,
         update,
         installedVersion: managed ? record.version || '' : '',
@@ -700,7 +753,7 @@ export function createCommunity({
       return { ok: true, id, message: '已导入脚本「' + id + '」，请检查配置后手动启用' }
     })
 
-  const installScript = (id: string, digest = '') =>
+  const installScript = (id: string, digest = '', from?: string) =>
     exclusive(async () => {
       if (!SCRIPT_ID_RE.test(id)) throw Error('脚本 ID 无效')
       progress = { id, name: id, stage: 'index', received: 0, total: 0 }
@@ -717,7 +770,10 @@ export function createCommunity({
       const meta = readScriptsMeta()
       const existingFile = existingSingleScriptFile(id)
       const managed = Boolean(meta[id] && existingFile)
+      if (from && (!managed || meta[id].sha256 !== from)) throw Error('本地脚本已变化，请重新检查')
       if (existingFile && !managed) throw Error('这是你本地自建的脚本文件，请先移走它')
+      if (managed && (meta[id].filename !== basename(existingFile) || fileDigest(existingFile) !== meta[id].sha256))
+        throw Error('本地脚本已修改，未覆盖')
       const target = join(userDir(), `${id}.js`)
       const tmp = join(userDir(), `.script-${id}-${randomUUID()}.tmp`)
       const backup = join(userDir(), `.script-prev-${id}-${randomUUID()}.bak`)

@@ -20,8 +20,8 @@ if [[ "$version" != "$current" ]]; then
   exit 0
 fi
 
-title="AuraBot V2 安装包 · $TAG"
-notes="在 DeepSeek Harness 添加插件时粘贴 https://github.com/$GITHUB_REPOSITORY/releases/download/$alias_tag/aurabot.tgz 。此地址随 V2 发版更新，当前版本的源码和更新记录见 [$TAG](https://github.com/$GITHUB_REPOSITORY/releases/tag/$TAG)。"
+title="AuraBot V2 固定安装入口"
+notes="这是文档和旧链接使用的固定下载入口。安装请使用附件 aurabot.tgz，页面自动提供的 Source code 对应旧标签。在 DeepSeek Harness 添加插件时粘贴 https://github.com/$GITHUB_REPOSITORY/releases/download/$alias_tag/aurabot.tgz 。此地址随 V2 发版更新，当前版本的源码和更新记录见 [$TAG](https://github.com/$GITHUB_REPOSITORY/releases/tag/$TAG)。"
 if ! gh release view "$alias_tag" >/dev/null; then
   gh release create "$alias_tag" aurabot.tgz --target "$GITHUB_SHA" --prerelease --latest=false --title "$title" --notes "$notes"
 else

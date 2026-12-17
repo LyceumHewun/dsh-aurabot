@@ -1,3 +1,4 @@
+import { AdapterRangeCard } from '../tabs/system/AdapterRangeCard.tsx'
 import { sandboxAdapterId } from '../../src/core/bot/sandbox.ts'
 import React from '../core/ui/react.ts'
 import { isLocalSandboxPage } from '../core/ui/page-url.ts'
@@ -1503,7 +1504,7 @@ function AurabotPage() {
       if (!isAdapter) return item.id
       const account = accounts.get(m.id + '@' + item.id)
       const customId =
-        /^bot-(?:[0-9a-f]{8}|[0-9a-f]{32}|[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})$/i.test(
+        /^(?:bot-(?:[0-9a-f]{8}|[0-9a-f]{32})|(?:bot-)?[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})$/i.test(
           item.id,
         )
           ? ''
@@ -1534,7 +1535,7 @@ function AurabotPage() {
               accounts.get(m.id + '@' + item.id),
               item.config?.appId || item.config?.selfId,
               name,
-            )
+            ) + suffix
           : undefined,
       }
     })
@@ -1743,7 +1744,8 @@ function AurabotPage() {
       'notice',
       'approvalTimeoutSec',
       'approvalViaChat',
-      'longTasks',
+      'delegateAdminHost',
+      'delegatedTaskMinutes',
       'subagentBackground',
     ],
     group: ['chatRooms', 'group', 'chat', 'files', 'forward', 'media'],
@@ -1788,6 +1790,7 @@ function AurabotPage() {
       }
       return (
         !settingsEqual(normDraft.ext?.[k], normBase.ext?.[k]) ||
+        !settingsEqual(normDraft.adapterRanges?.[id.slice(4)], normBase.adapterRanges?.[id.slice(4)]) ||
         !settingsEqual(normDraft.pluginFilters?.[k] || null, normBase.pluginFilters?.[k] || null) ||
         botOverridesDirty(k)
       )
@@ -2203,6 +2206,17 @@ function AurabotPage() {
               onRemove={onRemoveBotScope}
             />
           )}
+          {!curTab.page && pageMod?.kind === 'adapter' && (
+            <AdapterRangeCard
+              key={curTab.id}
+              instance={curTab.instance ? pageMod.id + '@' + curTab.instance : pageMod.id}
+              connections={st.connections || []}
+              ranges={draft.adapterRanges || {}}
+              onChange={(instance, value) => setDraft((prev) => ({
+                ...prev, adapterRanges: { ...prev.adapterRanges, [instance]: value },
+              }))}
+            />
+          )}
           {!curTab.page && !curTab.instance && pageMod?.supportsFilter && (
             <PluginFilterCard
               moduleId={pageMod.id}
@@ -2221,7 +2235,7 @@ function AurabotPage() {
             <PluginUsage
               usage={(pageMod || newAdapter).usage}
               extra={
-                pageMod?.id === 'adapter-onebot-notrainmeow' ? (
+                pageMod?.id === 'adapter-onebot' && (selectedInstance ? selectedInstance.config : cfg.ext?.[pageMod.id])?.connectionMode === 'notrainmeow' ? (
                   <NotRainMeowUsageLink
                     running={Boolean(pageMod.running)}
                     statusKey={

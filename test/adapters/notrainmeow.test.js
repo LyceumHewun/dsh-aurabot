@@ -24,7 +24,7 @@ import {
   retainNotRainMeowRuntime,
   selectNotRainMeowRelease,
 } from '../../packages/adapters/qq/onebot-v11/src/notrainmeow.ts'
-import { migrateOneBotNotRainMeow } from '../../src/core/config/state/onebot.ts'
+import { normalize } from '../../src/core/config/state/normalize.ts'
 import { BUILTINS } from '../../packages/index.ts'
 import { pluginChange } from '../../client/core/ui/plugin-draft.ts'
 import { schemaToSettings } from '../../src/core/config/shape/schema.ts'
@@ -320,68 +320,23 @@ test('qqAvatarUrl, notRainMeowWebuiLink, and WebUI token bootstrap work idempote
   }
 })
 
-test('BUILTINS exposes independent reusable adapter-onebot and adapter-onebot-notrainmeow', () => {
-  const manual = BUILTINS.find((m) => m.id === 'adapter-onebot')
-  const managed = BUILTINS.find((m) => m.id === 'adapter-onebot-notrainmeow')
-  assert.ok(manual)
-  assert.ok(managed)
+test('OneBot 是唯一可复制入口，内外置模式不改动机器人绑定', () => {
+  const manual = BUILTINS.find(m => m.id === 'adapter-onebot')
   assert.equal(manual.kind, 'adapter')
-  assert.equal(managed.kind, 'adapter')
   assert.equal(manual.reusable, true)
-  assert.equal(managed.reusable, true)
-  assert.deepEqual(manual.platforms, ['qq'])
-  assert.deepEqual(managed.platforms, ['qq'])
   assert.equal(manual.protocol, 'onebot')
-  assert.equal(managed.protocol, 'onebot')
-  assert.equal(BUILTINS.find((m) => m.id === 'adapter-qq-official').protocol, 'qq-official')
-})
-
-test('migrateOneBotNotRainMeow splits notrainmeow instances into adapter-onebot-notrainmeow', () => {
-  const cfg = {
-    modules: {
-      'adapter-onebot': {
-        enabled: true,
-        instanceBotIds: ['adapter-onebot', 'adapter-onebot@bot-nrm'],
-      },
-    },
+  assert.equal(BUILTINS.some(m => m.id === 'adapter-onebot-notrainmeow'), false)
+  const botId = 'adapter-onebot@a'
+  const cfg = normalize({
+    owners: [{ platform: 'qq', botId, userId: '1' }],
     ext: {
-      'adapter-onebot': {
-        connectionMode: 'external',
-        selfId: '111111',
-        wsUrl: 'ws://127.0.0.1:3001',
-        instances: [
-          {
-            id: 'bot-nrm',
-            enabled: true,
-            config: {
-              connectionMode: 'notrainmeow',
-              selfId: '222222',
-              wsUrl: 'ws://127.0.0.1:61510',
-              wsToken: 'secret',
-            },
-          },
-        ],
-      },
+      'adapter-onebot': { instances: [{ id: 'a', config: { connectionMode: 'notrainmeow', selfId: '2' } }] },
+      'adapter-onebot-notrainmeow': { selfId: '3' },
     },
-    owners: [{ platform: 'qq', botId: 'adapter-onebot@bot-nrm', userId: '999' }],
-    persona: {
-      current: 'dafeiyu',
-      bindings: [{ platform: 'qq', botId: 'adapter-onebot@bot-nrm', persona: 'xiaohui' }],
-    },
-  }
-  const changed = migrateOneBotNotRainMeow(cfg)
-  assert.equal(changed, true)
-  assert.equal('connectionMode' in cfg.ext['adapter-onebot'], false)
-  assert.equal(cfg.ext['adapter-onebot'].instances.length, 0)
-  assert.equal(cfg.modules['adapter-onebot-notrainmeow'].enabled, true)
-  assert.equal(cfg.modules['adapter-onebot-notrainmeow'].baseDisabled, true)
-  assert.equal(cfg.ext['adapter-onebot-notrainmeow'].instances.length, 1)
-  assert.equal(cfg.ext['adapter-onebot-notrainmeow'].instances[0].config.selfId, '222222')
-  assert.equal('connectionMode' in cfg.ext['adapter-onebot-notrainmeow'].instances[0].config, false)
-  assert.equal('wsUrl' in cfg.ext['adapter-onebot-notrainmeow'].instances[0].config, false)
-  assert.equal('wsToken' in cfg.ext['adapter-onebot-notrainmeow'].instances[0].config, false)
-  assert.equal(cfg.owners[0].botId, 'adapter-onebot-notrainmeow@bot-nrm')
-  assert.equal(cfg.persona.bindings[0].botId, 'adapter-onebot-notrainmeow@bot-nrm')
+  })
+  assert.equal(cfg.owners[0].botId, botId)
+  assert.equal(cfg.ext['adapter-onebot'].instances[0].config.connectionMode, 'notrainmeow')
+  assert.equal(cfg.ext['adapter-onebot'].instances[0].config.selfId, '2')
 })
 
 test('buildOneBotWsConfig disables default 3000/3001 only on first init without deleting them', () => {
@@ -421,28 +376,6 @@ test('buildOneBotWsConfig disables default 3000/3001 only on first init without 
   assert.equal(later.networks.httpServers[0].enabled, true)
   assert.equal(later.networks.wsServers.find((item) => item.name === 'ws-default').enabled, true)
   assert.equal(later.networks.wsServers.find((item) => item.name === 'aurabot').port, 61511)
-})
-
-test('adapter-onebot-notrainmeow hides wsUrl/wsToken/http fields and strips stale ones', () => {
-  const managed = BUILTINS.find((m) => m.id === 'adapter-onebot-notrainmeow')
-  assert.ok(managed)
-  const keys = schemaToSettings(managed.config).map((f) => f.key)
-  assert.deepEqual(keys, ['selfId', 'expandForwards', 'imageTransport'])
-
-  const standalone = {
-    ext: {
-      'adapter-onebot-notrainmeow': {
-        selfId: '3473528027',
-        wsUrl: 'ws://127.0.0.1:61510',
-        wsToken: 'secret',
-        httpEnabled: true,
-        httpUrl: 'http://127.0.0.1:3000',
-        httpToken: 'abc',
-      },
-    },
-  }
-  assert.equal(migrateOneBotNotRainMeow(standalone), true)
-  assert.deepEqual(standalone.ext['adapter-onebot-notrainmeow'], { selfId: '3473528027' })
 })
 
 test('findConflictingProcesses detects pmhq/LLOneBot and SnowLuma while ignoring NotRainMeow', () => {

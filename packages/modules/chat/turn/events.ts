@@ -1,3 +1,4 @@
+import { inputRejected } from '../session/rejection.ts'
 import { acceptSupplement } from './options.ts'
 import { stripImageNotes } from '../media/image-notes.ts'
 import { recordSessionUsage } from '../../../../src/core/llm/usage/usage.ts'
@@ -12,9 +13,7 @@ import {
   mergeStepText,
   similarText,
   takeInterim,
-  rescueFromThinking,
 } from './steps.ts'
-import { replyMessageFrames } from '../../../../src/chat/reply/format/messages.ts'
 import {
   markerApplies,
   extractMarkedReply,
@@ -47,6 +46,12 @@ function replySnapshot(token, state) {
         Boolean(!token.sent && token.expires && Date.now() >= token.expires)
       )
     },
+    set sending(value) {
+      token.sending = value
+    },
+    get sending() {
+      return token.sending
+    },
     get sent() {
       return token.sent
     },
@@ -57,6 +62,7 @@ function replySnapshot(token, state) {
 }
 
 export function createTurnEvents({
+  recoverInput,
   refreshQueuedTools,
   isDisposed,
   selfId,
@@ -168,14 +174,14 @@ export function createTurnEvents({
       const d = event.data || {}
       if (d.interrupted || st.turnToken?.superseded || st.turnToken?.blocked) return
 
-      const th = reasoningOf(d.message)
-      if (th) st.thinking = { turn: d.turn, text: th }
       const hasToolCall = Boolean(
         d.message?.content?.some((b) => b && (b.type === 'tool-call' || b.type === 'tool_use')),
       )
       const internal = st.system || st.suppressDelivery || chatId.startsWith('system:')
       const requireMarker = !internal && markerApplies(getConfig(), chatId)
       const fullBody = textOf(d.message)
+      st.thinking =
+        !internal && !hasToolCall && !fullBody && reasoningOf(d.message) ? { turn: d.turn } : null
       if (st.imageReview && !internal && !hasToolCall) st.imageNoteRaw = fullBody
       const body = internal ? fullBody : stripImageNotes(fullBody)
       const raw = internal
@@ -185,7 +191,7 @@ export function createTurnEvents({
         : stripImageNotes(assistantReplyText(d.message, requireMarker))
       if (!internal && !hasToolCall && body) st.rawReplyText = body
       if (requireMarker && body && !hasToolCall)
-        st.missingReplyMarker = !extractMarkedReply(body).found
+        st.missingReplyMarker = body.trim() !== '/' && !extractMarkedReply(body).found
       st.toolText = !internal && hasToolCall ? raw : ''
 
       if (hasToolCall) {
@@ -277,6 +283,7 @@ export function createTurnEvents({
       return
     }
     if (event.type === 'turn/end') {
+      const usedTools = st.sawToolCall || st.turnToken?.usedTool
       st.sawToolCall = false
       st.turnNotes = []
       hooks?.clearTurnReminders?.(chatId)
@@ -310,45 +317,31 @@ export function createTurnEvents({
       st.mergedText = ''
       const preface = st.toolPreface?.turn === d.turn ? st.toolPreface : null
       st.toolPreface = null
-      let fromThinking = false
-
-      if (
-        !turnToken?.superseded &&
-        !text &&
-        !preface &&
-        completed &&
-        getConfig().chat?.rescueFromThinking &&
+      const emptyReply =
         st.thinking &&
-        st.thinking.turn === d.turn
-      ) {
-        const draft = rescueFromThinking(st.thinking.text)
-        const rescued =
-          st.system || st.suppressDelivery
-            ? draft
-            : replyMessageFrames(
-                markerApplies(getConfig(), chatId) ? extractMarkedReply(draft).text : draft,
-              )
-        if (rescued) {
-          text = rescued
-          fromThinking = true
-          log.info(`${chatId}：整轮没有正文，从思考里捞回一段（${rescued.length} 字）`)
-        }
-      }
-
+        st.thinking.turn === d.turn &&
+        !usedTools &&
+        !preface &&
+        !turnToken?.sent &&
+        !turnToken?.blocked &&
+        !st.system &&
+        !st.suppressDelivery &&
+        getConfig().chat?.retryEmptyReply !== false
+      const marked = markerApplies(getConfig(), chatId)
       if (
         !turnToken?.superseded &&
         !text &&
         completed &&
-        st.missingReplyMarker &&
-        markerApplies(getConfig(), chatId)
+        (emptyReply || (st.missingReplyMarker && marked))
       ) {
+        st.thinking = null
         st.missingReplyMarker = false
         if (!st.markerRetried) {
           st.markerRetried = true
           const rec = mounted.get(key)
           const agent = rec && rec.agent
           if (agent && typeof agent.followup === 'function') {
-            log.info(`${chatId}：输出里没有正文标记，要求重写一次`)
+            log.info(`${chatId}：没有可发送的正文，要求重写一次`)
             try {
               markRunning(chatId)
               const msg = {
@@ -357,7 +350,12 @@ export function createTurnEvents({
                 content: [
                   {
                     type: 'text',
-                    text: '（系统提醒，不是对方说的话）你刚才的输出没有正文标记，这条发不出去。现在重新输出：只写 ⟦REPLY⟧<message>你要说的话</message>⟦/REPLY⟧，标记外面不要有任何内容。',
+                    text:
+                      '（系统提醒，不是对方说的话）上一条没有可发送的正文。不要重复执行操作或调用工具，不要展示思考。若无需回复只输出 /，否则只输出' +
+                      (marked
+                        ? '⟦REPLY⟧<message>正文</message>⟦/REPLY⟧'
+                        : '<message>正文</message>') +
+                      '。',
                   },
                 ],
                 source: {
@@ -370,19 +368,22 @@ export function createTurnEvents({
               }
 
               agent.followup(msg).catch((error) => {
+                st.markerRetried = false
                 log.warn('重写请求失败：', error.message)
                 release(chatId)
               })
             } catch (error) {
+              st.markerRetried = false
               log.warn('重写请求发不出去：', error.message)
               release(chatId)
             }
           } else {
+            st.markerRetried = false
             release(chatId)
           }
           return
         } else {
-          log.info(`${chatId}：重写后仍然没有正文标记，这轮不发`)
+          log.info(`${chatId}：重写后仍然没有正文，这轮不发`)
           text = ''
         }
       }
@@ -430,6 +431,9 @@ export function createTurnEvents({
       st.pendingDirectRequester = null
       st.directOwner = false
       st.system = null
+      const batch = st.inputBatch
+      st.inputBatch = st.pendingInputBatch
+      st.pendingInputBatch = undefined
       st.turnToken = st.pendingTurnToken || null
       st.toolRound = st.senders.size ? Symbol() : undefined
       st.pendingTurnToken = null
@@ -439,6 +443,16 @@ export function createTurnEvents({
       if (sys) {
         if (completed) sys.resolve(text)
         else sys.reject(new Error('这一轮没正常结束：' + (d.reason?.kind || '?')))
+        return
+      }
+      if (completed && batch) store.accepted?.(chatId, key)
+      if (!completed && batch && recoverInput && inputRejected(d.reason)) {
+        try {
+          recoverInput(chatId, key, batch)
+          onTurnEnd?.({ ok: false, error: '本轮输入被模型服务拒绝' })
+        } finally {
+          release(chatId, turnToken)
+        }
         return
       }
       if (!completed) {
@@ -506,7 +520,6 @@ export function createTurnEvents({
           own: true,
           modelReply: true,
           onDelivered,
-          fromThinking,
           incomingReply: Boolean(turnToken),
           replyToken,
         })

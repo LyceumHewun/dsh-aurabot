@@ -22,23 +22,6 @@ export function takeInterim(st, { turn, step, text }) {
   return prev
 }
 
-const FINAL_MARK_RE =
-  /(?:^|\n)[ \t]*(?:最终(?:回复)?|定稿|Final|(?:[0-9０-９]+|[一二三四五六七八九十两]+)[ \t]*(?:lines?|行))[ \t]*[:：]/gi
-const TRAILING_RE = /\n[ \t]*(?:Careful|Note|Watch|Beware|自检|注意|注意点)[ \t]*[:：]/i
-
-export function rescueFromThinking(thinking) {
-  const s = String(thinking || '').trim()
-  if (!s) return ''
-
-  let last = null
-  for (const m of s.matchAll(FINAL_MARK_RE)) last = m
-  if (!last) return ''
-  const body = s.slice(last.index + last[0].length)
-
-  const cut = body.search(TRAILING_RE)
-  return (cut >= 0 ? body.slice(0, cut) : body).trim()
-}
-
 export function everyStepMode(value, st) {
   if (value === 'auto') return !(st && st.sawToolCall)
   return Boolean(value)

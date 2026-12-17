@@ -35,6 +35,11 @@ type SetupOptions = Partial<Record<'fetchImpl' | 'registerNativePreview', any>>
 
 type MemoryStore = ReturnType<typeof createMemoryStore>
 
+// 仅重放短小的同步读改写。整理、提炼和模型调用自行管理检查点。
+const replayable = new Set([
+  'nudgeAffinity', 'setAffinity', 'add', 'addEvent', 'touch', 'markFollowUpAsked',
+])
+
 function parsePanelTier(tier: unknown): number | undefined {
   if (tier === undefined || tier === null || tier === '') return undefined
   const n = Number(tier)
@@ -207,10 +212,7 @@ export async function apply(ctx, config) {
         )
       : join(baseRoot, 'person-cards')
 
-    const account = () => ({
-      ...scopedBot,
-      selfId: ctx.bots?.get?.(scopedBot.botId, scopedBot.platform)?.selfId,
-    })
+    const account = () => scopedBot
     const accountHub =
       scopedBot && hub
         ? Object.create(hub, {
@@ -247,7 +249,7 @@ export async function apply(ctx, config) {
       selfIds: () => (ctx.bots?.list() ?? []).map((bot) => bot.selfId).filter(Boolean),
       inferBot: async (scope, userId) => {
         const identity = ctx.services?.get?.('identity-directory')
-        return await identity?.inferBot?.(scope, userId) ?? false
+        return (await identity?.inferBot?.(scope, userId)) ?? false
       },
       userChannels: (userId: string, scope?: { platform?: string; botId?: string }) => {
         const identity = ctx.services?.get?.('identity-directory')
@@ -267,9 +269,15 @@ export async function apply(ctx, config) {
     const store = new Proxy(engine, {
       get(target, key) {
         const method = target[key]
-        return typeof method === 'function'
-          ? (...args) => storage.run(() => method(...args))
-          : method
+        if (typeof method !== 'function') return method
+        return (...args) => {
+          const invoke = replayable.has(String(key)) ? storage.write : storage.run
+          const result = invoke(() => method(...args))
+          // 同步事件调用方可能忽略返回值。观察拒绝，同时保留原 Promise 给需要确认提交的调用方。
+          if (result instanceof Promise)
+            result.catch((error) => ctx.logger.warn('记忆操作失败', String(key), error?.message))
+          return result
+        }
       },
     }) as MemoryStore
     const entry = { store, dir: directory }
@@ -373,6 +381,7 @@ export async function apply(ctx, config) {
       }
     }
     for (const key of repository.scopes()) {
+      if (seen.has(key) || parseBotOverrideKey(key)?.botId.split('@')[0] === 'adapter-onebot-notrainmeow') continue
       const parsed = parseBotOverrideKey(key)
       if (parsed && parsed.platform !== '_default') seen.set(key, parsed)
     }
@@ -450,6 +459,7 @@ export async function apply(ctx, config) {
     has: (_, k) => k !== NATIVE_MEMORY_VIEW && (k in extra || k in storeFor()),
   })
   for (const scopeKey of repository.scopes()) {
+    if (parseBotOverrideKey(scopeKey)?.botId.split('@')[0] === 'adapter-onebot-notrainmeow') continue
     const ref = scopeKey ? parseBotOverrideKey(scopeKey) : undefined
     if (!scopeKey || ref) await removeSeededOwnerFacts(storeFor(ref))
   }
@@ -531,7 +541,7 @@ export async function apply(ctx, config) {
     if (!chat || chat.kind === 'system' || !memoryConfigFor(chat).enabled) return ''
     return '【好感度标记】仅当本轮互动让你对某人的好感度真的变化时，在全部 </message> 之后另附一行 <affinity userId="对方ID" delta="+3" reason="简短原因"/>（delta 取 -15~+15 整数，无明显变化就别写；该标签不会发给对方）。'
   })
-  ctx.on('activity', (a) => {
+  ctx.on('activity', async (a) => {
     if (!a || a.kind !== 'out' || String(a.chatId || '').startsWith('system:')) return
     const raw = a.rawReply || a.reply || ''
     if (!raw || !raw.includes('<affinity')) return
@@ -543,7 +553,11 @@ export async function apply(ctx, config) {
     for (const tag of tags) {
       const uid = tag.userId || fallbackUid
       if (!uid) continue
-      targetStore.nudgeAffinity(uid, tag.delta, tag.reason, a.chatId)
+      try {
+        await targetStore.nudgeAffinity(uid, tag.delta, tag.reason, a.chatId)
+      } catch {
+        // 代理已记录失败，继续处理本轮其余用户。
+      }
     }
   })
   ctx.on('prompt', async (content, info) => {
@@ -600,19 +614,23 @@ export async function apply(ctx, config) {
     return [{ type: 'text', text: hint }, ...content]
   })
   ctx.setInterval(() => memory.tick(), 60_000, '维护记忆索引与流水')
-  ctx.setInterval(async () => {
-    for (const [key, entry] of [...activeStores]) {
-      if (!ctx.scope.isActive) return
-      const bot = parseBotOverrideKey(key)
-      if (activeStores.get(key) !== entry || (!bot && ctx.bots?.list?.().length)) continue
-      if (bot && ctx.bots?.get?.(bot.botId, bot.platform)?.status !== 'online') continue
-      try {
-        await entry.store.catchUp()
-      } catch (error) {
-        ctx.logger.warn('记忆补漏未完成，保留原流水', error)
+  ctx.setInterval(
+    async () => {
+      for (const [key, entry] of [...activeStores]) {
+        if (!ctx.scope.isActive) return
+        const bot = parseBotOverrideKey(key)
+        if (activeStores.get(key) !== entry || (!bot && ctx.bots?.list?.().length)) continue
+        if (bot && ctx.bots?.get?.(bot.botId, bot.platform)?.status !== 'online') continue
+        try {
+          await entry.store.catchUp()
+        } catch (error) {
+          ctx.logger.warn('记忆补漏未完成，保留原流水', error)
+        }
       }
-    }
-  }, 15 * 60_000, '检查未整理的新发言')
+    },
+    15 * 60_000,
+    '检查未整理的新发言',
+  )
 
   ctx.tool(({ chat, level, sessionId }) => {
     const cfg = memoryConfigFor(chat)

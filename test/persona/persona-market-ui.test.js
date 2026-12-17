@@ -446,10 +446,8 @@ test('Spec 65 & 64：顶部大标题切换无重复标题，详情页结构化�
   search.props.onChange({ target: { value: '' } })
   tree = ui.render()
   const downloads = findAll(tree, (n) => n.type === 'button' && text(n) === '下载')
-  assert.equal(downloads.length, 2)
-  await downloads[0].props.onClick()
-  await flush()
-  assert.ok(ui.calls.some((c) => c.path === '/persona/market/install' && c.body.id === 'seabreeze'))
+  assert.equal(downloads.length, 1)
+  assert.ok(findAll(tree, n => n.type === 'button' && text(n) === '已安装')[0].props.disabled)
   const viewBtns = findAll(tree, (n) => n.type === 'button' && text(n) === '查看原文')
   assert.equal(viewBtns.length, 2)
   await viewBtns[0].props.onClick()
@@ -491,30 +489,25 @@ test('Spec 65 & 64：顶部大标题切换无重复标题，详情页结构化�
   assert.match(String(backBtn.props.className || ''), /\bps-button\b/)
   assert.match(String(backBtn.props.className || ''), /\bps-back-btn\b/)
 
-  const downloadBtn = findAll(topBar, (n) => n.type === 'button' && text(n) === '下载')[0]
+  const downloadBtn = findAll(topBar, (n) => n.type === 'button' && text(n) === '已安装')[0]
   assert.deepEqual(findAll(detail, (n) => n.type === 'img').map((n) => n.props.src),
     ['https://raw.githubusercontent.com/test/cards/main/card.png', 'https://example.org/index.png'])
-  const saveAsBtn = findAll(topBar, (n) => n.type === 'button' && text(n) === '另存为新人格')[0]
+  const saveAsBtn = findAll(topBar, (n) => n.type === 'button' && text(n) === '另存为副本')[0]
   assert.ok(downloadBtn)
-  assert.ok(saveAsBtn, '应保留“另存为新人格”按钮')
+  assert.ok(saveAsBtn, '应保留“另存为副本”按钮')
 
-  await downloadBtn.props.onClick()
-  await flush()
-  tree = ui.render()
-  await findAll(tree, (n) => n.type === 'button' && text(n) === '查看原文')[0].props.onClick()
-  await flush()
-  tree = ui.render()
-  findAll(tree, (n) => n.type === 'button' && text(n) === '另存为新人格')[0].props.onClick()
+  assert.ok(downloadBtn.props.disabled)
+  saveAsBtn.props.onClick()
   tree = ui.render()
   const saveCopyBtn = findAll(tree, (n) => n.type === 'button' && text(n) === '保存副本')[0]
-  assert.ok(saveCopyBtn, '点击另存为新人格应展开保存副本表单')
+  assert.ok(saveCopyBtn, '点击另存为副本应展开保存副本表单')
   await saveCopyBtn.props.onClick()
   await flush()
   assert.ok(
     ui.calls.some(
       (c) => c.path === '/persona/market/install' && c.body?.localId === 'seabreeze-copy',
     ),
-    '另存为新人格应调用 /persona/market/install',
+    '另存为副本应调用 /persona/market/install',
   )
 
   tree = ui.render()

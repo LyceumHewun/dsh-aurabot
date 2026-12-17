@@ -65,7 +65,7 @@ export function registerConnectionRoutes({
           .find((row) => row.platform === 'qq' && row.selfId === uin && row.nickname)
         if (live?.nickname) return live.nickname
         const cfg = getConfig()
-        for (const id of ['adapter-onebot-notrainmeow', 'adapter-onebot']) {
+        for (const id of ['adapter-onebot']) {
           const baseProfile = botProfiles?.get(id)
           if (baseProfile?.selfId === uin && baseProfile.name) return baseProfile.name
           const rows = Array.isArray(record(cfg.ext[id]).instances)
@@ -224,7 +224,7 @@ export function registerConnectionRoutes({
     try {
       const injected = await nrm.inject(numericPid)
       const connected = (await connectAccount({
-        adapterId: 'adapter-onebot-notrainmeow',
+        adapterId: 'adapter-onebot',
         platform: 'qq',
         phase: 'connect',
         newAccount: true,
@@ -232,6 +232,7 @@ export function registerConnectionRoutes({
         requestId,
         settings: {
           selfId: injected.uin,
+          connectionMode: 'notrainmeow',
         },
       })) as { ok?: boolean; message?: string; instance?: string }
       if (!connected.ok) return fail(connected.message || '接入机器人失败')
@@ -417,9 +418,12 @@ export function registerConnectionRoutes({
       adapterInstance: instance,
       matchesScope: removedScope,
     })
+    const adapterRanges = { ...cfg.adapterRanges }
+    delete adapterRanges[instance]
     setConfig({
       ...cfg,
       modules,
+      adapterRanges,
       botOverrides,
       chatModels: { ...cfg.chatModels, bots, pendingBots },
       ext: { ...cfg.ext, [id]: settings },
@@ -545,12 +549,15 @@ export function registerConnectionRoutes({
     if (
       body.phase !== 'persona' &&
       body.newAccount === true &&
-      (id === 'adapter-onebot' || id === 'adapter-onebot-notrainmeow') &&
+      id === 'adapter-onebot' &&
       !body.scanTicket &&
       !/^\d+$/.test(String(input.selfId || '').trim())
     )
       return fail('请填写用于核对网关的机器人 QQ 号')
     const keys = new Set(adapter.fields.map((f) => f.key))
+    if (id === 'adapter-onebot' && keys.has('connectionMode') &&
+        body.newAccount && body.phase !== 'persona' && !input.connectionMode)
+      input.connectionMode = 'external'
     if (Object.keys(input).some((key) => !keys.has(key))) return fail('含有适配器未声明的配置项')
     if (keys.has('platform')) input.platform = platform
     const old = record(cfg.ext[id])
@@ -618,45 +625,18 @@ export function registerConnectionRoutes({
         sessionCookie = credential.clientSecret
       } else Object.assign(input, credential)
     }
-    if (id === 'adapter-bilibili' && body.newAccount === true) {
-      if (!body.scanTicket) return fail('请使用哔哩哔哩手机端扫码接入账号')
-      const uid = String(input.selfId)
-      if (
-        ((!revising || instance) && !cfg.modules[id]?.baseDisabled && String(old.selfId) === uid) ||
-        rows.some((row) => row.id !== instance && String(record(row.config).selfId) === uid)
-      )
-        return fail('这个 UID 已有机器人实例')
-    }
+    if (id === 'adapter-bilibili' && body.newAccount === true && !body.scanTicket)
+      return fail('请使用哔哩哔哩手机端扫码接入账号')
     if (id === 'adapter-qq-official' && body.newAccount === true) {
       const appId = String(input.appId || '').trim()
       if (!/^\d{1,40}$/.test(appId)) return fail('请填写数字格式的机器人 AppID')
       input.appId = appId
-      if (
-        revising &&
-        instance &&
-        String(record(rows.find((r) => r.id === instance)?.config).appId) !== appId
-      )
-        return fail('更换机器人 AppID 请另行添加账号')
-      if (!revising) {
-        if (
-          (!cfg.modules[id]?.baseDisabled && String(old.appId) === appId) ||
-          rows.some((r) => String(record(r.config).appId) === appId)
-        )
-          return fail('这个 AppID 已有机器人实例，请在机器人账号中管理')
-        instance = appId
-      }
     }
-    if (body.newAccount === true && !revising && (baseTaken || rows.length > 0)) {
-      if (!adapter.reusable) return fail('此适配器只支持一个账号')
-      if (!instance) instance = 'bot-' + (requestId || randomUUID().slice(0, 8))
+    // 请求编号只做幂等控制，不能作为档案标识。旧外置实例保留原来的存储键。
+    if (body.newAccount === true && !revising) {
+      if (!adapter.reusable && (baseTaken || rows.length)) return fail('此适配器只支持一个账号')
+      if (adapter.reusable) instance = randomUUID()
     }
-    if (
-      body.newAccount === true &&
-      !revising &&
-      instance &&
-      rows.some((row) => row.id === instance)
-    )
-      return fail('实例名已被使用')
     const row = rows.find((r) => (r.id ?? r.name) === instance)
     const changes = {
       ...row,
@@ -672,7 +652,7 @@ export function registerConnectionRoutes({
       : input
     const moduleSwitch = {
       enabled: true,
-      ...(instance && id === 'adapter-qq-official' && !old.appId && { baseDisabled: true }),
+      ...(instance && !baseTaken && { baseDisabled: true }),
       ...(!instance && {
         baseDisabled: false,
         baseEnabled: true,

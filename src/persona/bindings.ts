@@ -17,18 +17,9 @@ export function bindingKey(scope: PersonaTarget): string {
 export function boundPersona(
   cfg: { persona?: { current?: string; bindings?: PersonaBinding[] } },
   target: Target,
-  senderId = target.type === 'private' ? target.id : '',
+  _senderId = target.type === 'private' ? target.id : '',
 ): string {
   const bindings = cfg.persona?.bindings || []
-  const priority = (row: PersonaBinding) =>
-    (row.type === 'user' ? 2 : row.id ? 4 : 0) + (row.botId ? 1 : 0)
-  let best: PersonaBinding | undefined
-  for (const row of bindings) {
-    if (row.platform !== target.platform || (row.botId && row.botId !== target.botId)) continue
-    if (row.type === 'user') {
-      if (row.id !== senderId) continue
-    } else if (row.id && (row.type !== target.type || row.id !== target.id)) continue
-    if (!best || priority(row) > priority(best)) best = row
-  }
-  return best?.persona || cfg.persona?.current || ''
+  const match = bindings.find((row) => !row.type && !row.id && row.platform === target.platform && row.botId && row.botId === target.botId)
+  return match?.persona || cfg.persona?.current || ''
 }

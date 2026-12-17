@@ -28,6 +28,7 @@ export interface ModuleManifest {
   minPluginVersion: string
   api: number
   inject: Dependencies
+  provides?: string[]
   requires: string[]
   panel: string
 
@@ -137,6 +138,7 @@ export function readManifest(dir: string, options: { id?: string } = {}): Manife
       capabilities: strings(aurabot.capabilities),
       minPluginVersion: str(aurabot.minPluginVersion),
       api: Number(aurabot.api ?? 2) || 2,
+      provides: strings(aurabot.provides),
       requires: strings(aurabot.requires),
       inject: validDependencies(aurabot.inject) ? aurabot.inject : strings(aurabot.inject),
       configSections: Array.isArray(aurabot.configSections)

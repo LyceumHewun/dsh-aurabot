@@ -86,6 +86,9 @@ test('委派契约：spawn + delivery:"caller" + 显式 agentPreset，父级常�
   const call = s.calls[0]
   assert.equal(call.provider, 'spawn')
   assert.equal(call.delivery, 'caller')
+  assert.equal(call.parent, call.request.parent)
+  assert.equal(call.agentPreset, call.request.agentPreset)
+  assert.deepEqual(call.prompt, call.request.prompt)
   assert.equal(
     call.request.agentPreset,
     'aurabot-subagent',
@@ -104,6 +107,35 @@ test('委派契约：spawn + delivery:"caller" + 显式 agentPreset，父级常�
 
   await settle()
   assert.deepEqual(s.disposed, ['手机逛逛', '手机逛逛'])
+})
+
+test('宿主接单后不再响应启动信号，插件超时仍要退出并释放本次任务', async (t) => {
+  const s = setup(t)
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  let disposed = 0
+  let started
+  s.fake.ctx.subagents = {
+    async startActivation({ parent, signal }) {
+      assert.ok(parent.id)
+      started = signal
+      return {
+        result: new Promise(() => {}),
+        async dispose() {
+          disposed++
+        },
+      }
+    },
+  }
+  const task = s.run('超时测试', { timeoutMs: 7200000 })
+  await settle()
+  assert.ok(started)
+  t.mock.timers.tick(7199999)
+  assert.equal(started.aborted, false)
+  assert.equal(disposed, 0)
+  t.mock.timers.tick(1)
+  await assert.rejects(task, /子智能体超时（7200 秒）/)
+  assert.equal(started.aborted, true)
+  assert.equal(disposed, 1)
 })
 
 test('结果形状兜底：字符串 / 消息块数组 / 包着 output 的对象，都取最后一段有效文本', async (t) => {

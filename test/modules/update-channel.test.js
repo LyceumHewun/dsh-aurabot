@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { normalize } from '../../src/core/config/state/normalize.ts'
 import { createUpdateChecker, developmentManifest } from '../../src/core/runtime/update.ts'
+import { legacyManifest, releaseManifest } from '../../src/core/runtime/update-index.ts'
 import { installedCommit } from '../../src/core/runtime/revision.ts'
 import { frameworkVersions } from '../../src/core/runtime/releases.ts'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
@@ -39,6 +40,7 @@ test('开发版同版本检测、缓存、通道隔离和强制重查', async ()
   const check = createUpdateChecker({ pkg, commit, channel: () => channel, fetchImpl: async (url) => {
     urls.push(url)
     if (url === developmentManifest) return Response.json(next)
+    if (url === releaseManifest) return new Response(null, { status: 404 })
     if (url.endsWith('/releases?per_page=100'))
       return Response.json([{ tag_name: 'v2.1.0', draft: true }, { tag_name: 'v2.0.8', prerelease: true },
         { tag_name: 'v2.0.1' }, { tag_name: 'v2-development' }, { tag_name: 'v1.3.4' }])
@@ -56,7 +58,7 @@ test('开发版同版本检测、缓存、通道隔离和强制重查', async ()
   assert.equal(urls.length, 4)
   channel = 'stable'
   assert.equal((await check()).latest, '2.0.1')
-  assert.equal(urls.length, 5)
+  assert.equal(urls.length, 6)
 })
 
 test('本地领先、相同提交、分叉和旧包无标识时均不误报有更新', async () => {
@@ -107,7 +109,7 @@ test('发行列表限流时只接受清单内来源和摘要均有效的历史�
   const url = 'https://github.com/aureth-labs/dsh-aurabot/releases/download/v' + version + '/' + name
   const asset = { name, size: 123, digest: 'sha256:' + next.sha256, state: 'uploaded', browser_download_url: url }
   t.mock.method(globalThis, 'fetch', async (request) => {
-    if (!request.endsWith(developmentManifest)) return new Response(null, { status: 403 })
+    if (!request.endsWith(legacyManifest)) return new Response(null, { status: 403 })
     return Response.json({
       ...next,
       releases: [asset, { ...asset, digest: '' }, { ...asset, browser_download_url: 'https://example.org/' }]
@@ -164,8 +166,10 @@ test('框架与社区历史版本共用系统 HTTP 代理和选中镜像，不�
   }
   t.mock.method(globalThis, 'fetch', fetcher)
   const mirrors = { proxies: ['hk'] }
-  await frameworkVersions(new AbortController().signal, mirrors)
+  await assert.rejects(frameworkVersions(new AbortController().signal, mirrors), /发行清单无效/)
   await pluginVersions({ version: '2.0.0', artifact: { url: 'https://github.com/example/repo/releases/download/test-v2.0.0/test-v2.0.0.zip' } }, { fetcher, mirrors })
-  assert.equal(seen.length, 2)
-  assert.ok(seen.every((url) => url.startsWith('https://hk.gh-proxy.com/https://api.github.com/repos/')))
+  assert.equal(seen.shift(), releaseManifest)
+  assert.equal(seen.length, 3)
+  assert.ok(seen.every((url) => url.startsWith('https://hk.gh-proxy.com/https://')))
+  assert.ok(seen.some((url) => url.endsWith(legacyManifest)))
 })

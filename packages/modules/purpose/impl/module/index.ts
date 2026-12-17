@@ -1,3 +1,4 @@
+import { existsSync, renameSync } from 'node:fs'
 import { followUpStatus, pendingSocialText } from './follow-up.ts'
 import { isOn } from '../../../../../src/core/config/state/switch.ts'
 import {
@@ -107,14 +108,18 @@ export function createPurpose({
         ? hub.lastPrivateAt(friend)
         : Math.max(hub.lastOwnerChatAt, hub.lastBotToOwner.at)
 
-  const purposeDir = (...parts) =>
-    personaDataDir(
-      getConfig(),
-      personaNow(getConfig()),
-      'purpose',
-      ...(channel ? ['rooms', channel.namespace] : []),
-      ...parts,
-    )
+  const purposeDir = (...parts) => {
+    const cfg = getConfig()
+    const persona = personaNow(cfg)
+    const base = (...path) => personaDataDir(cfg, persona, 'purpose', ...path)
+    if (!channel) return base(...parts)
+    const home = base('rooms', channel.namespace)
+    if (channel.legacyNamespace && !existsSync(home)) {
+      const old = base('rooms', channel.legacyNamespace)
+      if (existsSync(old)) renameSync(old, home)
+    }
+    return base('rooms', channel.namespace, ...parts)
+  }
   const stateFile = (friend?) =>
     purposeDir(...(!channel && friend ? ['friends', `${friend}.json`] : ['purpose-state.json']))
   const nudgeFile = () => purposeDir('nudge.json')
@@ -473,7 +478,10 @@ export function createPurpose({
   }: RunOnceOptions = {}) {
     if (channel && !channel.available()) return { outcome: 'unavailable' }
     if (channel?.busy()) return { outcome: 'skipped-busy' }
-    const cooldown = !channel && hub.systemSessionCooldown?.('purpose', { key: friend })
+    const cooldown = !channel && (
+      hub.proactiveCooldown?.(chatIdOf(getConfig(), friend), 'purpose') ||
+      hub.systemSessionCooldown?.('purpose', { key: friend })
+    )
     if (cooldown) return { outcome: 'skipped-cooldown', retryAt: cooldown.retryAt }
 
     const cfg = getConfig()

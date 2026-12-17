@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { EnvHttpProxyAgent } from 'undici'
 import { GITHUB_MIRRORS, proxyOptions, type GithubMirrorOptions } from '../config/github-mirrors.ts'
+import { isUpdatePage } from '../runtime/update-index.ts'
 import { githubDownload, type DownloadFetch } from './github-download.ts'
 
 const run = promisify(execFile)
@@ -78,6 +79,16 @@ export function updateJson(
   mirrors: GithubMirrorOptions = {},
   fetcher: DownloadFetch = fetch,
 ) {
+  if (isUpdatePage(url)) {
+    return updateFetch(fetcher)(url, {
+      signal: AbortSignal.any([signal, AbortSignal.timeout(3500)]),
+      headers: { 'Cache-Control': 'no-cache' },
+      redirect: 'error',
+    }).then((response) => {
+      if (!response.ok) throw Error('Pages HTTP ' + response.status)
+      return response.json()
+    })
+  }
   return githubDownload(
     updateTransport(mirrors, fetcher),
     url,

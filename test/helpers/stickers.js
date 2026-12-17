@@ -5,10 +5,7 @@ import { isOwnerOf } from '../../src/core/config/owners.ts'
 import { createHash } from 'node:crypto'
 
 const BOT_ID = 'adapter-onebot'
-const libraryDir = (platform, botId, selfId) =>
-  createHash('sha256')
-    .update(JSON.stringify([platform, botId, selfId]))
-    .digest('hex')
+const libraryDir = (platform, botId) => createHash('sha256').update(JSON.stringify([platform, botId])).digest('hex')
 
 export function stickerBot(selfId = '20000002', extra = {}) {
   return { platform: 'qq', id: BOT_ID, selfId, status: 'online', supports: () => true, ...extra }
@@ -39,7 +36,7 @@ export function stickerCtx(config, bot = stickerBot()) {
 }
 
 export const stickerHome = (root, bot = stickerBot()) =>
-  join(root, 'modules-data', 'stickers', 'accounts', libraryDir(bot.platform, bot.id, bot.selfId))
+  join(root, 'modules-data', 'stickers', 'accounts', libraryDir(bot.platform, bot.id))
 
 export const stickerTarget = (chat, bot = stickerBot()) => ({
   platform: bot.platform,

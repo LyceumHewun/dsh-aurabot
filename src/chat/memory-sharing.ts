@@ -1,7 +1,9 @@
+import { inRange, type AdapterRange } from '../core/bot/adapter-range.ts'
 import { roomOf } from '../core/bot/room.ts'
 import { isOwnerRoom, type Owner } from '../core/config/owners.ts'
 import { listMembership, type InboundAccess } from './inbound/filter/global-access.ts'
 export type SharingPolicy = {
+  adapterRanges?: Record<string, AdapterRange>
   owners?: Owner[]
   inboundAccess?: InboundAccess
   memory?: { enabled?: boolean; sharing?: string; sharedGroups?: string[] }
@@ -16,6 +18,7 @@ export function authorizedGroup(
 ) {
   const selected = cfg.memory?.sharedGroups ?? cfg.group?.ownerBrief?.groups
   return (
+    inRange(cfg.adapterRanges?.[botId], 'group', channelId) &&
     (!selected?.length || selected.includes(channelId)) &&
     listMembership(
       cfg.inboundAccess,

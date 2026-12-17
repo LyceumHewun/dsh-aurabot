@@ -3,11 +3,11 @@ import { createGroupScenes } from '../../../src/chat/policy/rules/group-scene.ts
 import { chatSettingsScope } from './context/settings.ts'
 import { roomSettings } from '../../../src/chat/policy/room-settings.ts'
 import { faceService } from '../../../src/core/message/media/sticker.ts'
-import { isOwnerRoom, ownerId } from '../../../src/core/config/owners.ts'
+import { accountOwners, isOwnerRoom, ownerId } from '../../../src/core/config/owners.ts'
 import { createMessageMedia } from './media/context.ts'
 import { createTimeline } from './store/timeline.ts'
 import { createSessionReset } from './session/reset.ts'
-import { createDirectTurns } from './turn/direct.ts'
+import { createDirectTurns, revisitHistory } from './turn/direct.ts'
 import { createBackgroundTurns } from './turn/background.ts'
 import { createTurnSubmission } from './turn/submit.ts'
 import { createTurnQueue } from './turn/queue.ts'
@@ -50,6 +50,8 @@ import { createOutbox } from './delivery/outbox.ts'
 import { createGroupEvents } from './events/group.ts'
 import { createNoticeHandler } from './events/notices.ts'
 import { createSubagent } from './subagent/index.ts'
+import { createTasks } from './subagent/tasks.ts'
+import { mainTool } from './subagent/policy.ts'
 import { createOutboundGuard } from './delivery/guard.ts'
 import { createDirectory } from './directory.ts'
 import { createReact } from './media/react.ts'
@@ -409,20 +411,41 @@ export function createHub({
     outbound,
     cleaningFor,
     assertActive,
-    buildTools: typeof buildTools === 'function'
-      ? (where) => {
-          const key = sessionKey(where.sessionId)
-          const turn = turnState.get(key)?.toolRound ?? Symbol()
-          return buildTools(turnContext(where), {
-            turn,
-            current: () => !isDisposed() &&
-              !turnState.get(key)?.turnToken?.superseded &&
-              !turnState.get(key)?.turnToken?.blocked &&
-              !turnState.get(key)?.turnToken?.toolsBlocked,
-            refresh: () => refreshChatTools(key),
-          })
-        }
-      : buildTools,
+    buildTools: (where) => {
+      const sid = sessionKey(where.sessionId)
+      const turn = turnState.get(sid)?.toolRound
+      const current = () => !isDisposed() && turnState.get(sid)?.toolRound === turn &&
+        !turnState.get(sid)?.turnToken?.superseded &&
+        !turnState.get(sid)?.turnToken?.blocked &&
+        !turnState.get(sid)?.turnToken?.toolsBlocked
+      const context = turnContext(where)
+      const tools = buildTools?.(context, turn ? {
+        turn, current, refresh: () => refreshChatTools(sid),
+        allowTool: where.chat.kind !== 'system' ? mainTool : undefined,
+      } : undefined) || []
+      if (where.chat.kind !== 'system') {
+        return [...tools, tasks.tool(() => {
+          const room = where.chat.chatId
+          const token = turnState.get(sid)?.turnToken
+          const parent = mounted.get(sid)?.agent
+          if (!parent || !turn || !token || !current() ||
+              turnGuard.busyTurns.get(room) !== token || !turnGuard.isCurrentSession(room, sid)) return
+          if (token.review) {
+            const task = tasks.review(token.review)
+            if (task?.sid === sid && task.room === room)
+              return { room, sid, parent, user: task.user, rank: task.rank, review: token.review }
+            return
+          }
+          const user = context.session.userId
+          const source = context.sourceMessage(context.session.messageId)
+          if (!user || !source || source.userId !== user) return
+          const rank = Math.min(context.session.authority, source.authority)
+          if (rank < 1) return
+          return { room, sid, parent, user, rank }
+        })]
+      }
+      return tools
+    },
     hooks: turnHooks,
     botSelfId: () => botOf()?.selfId,
     replyDifferencesFor(chatId) {
@@ -656,7 +679,40 @@ export function createHub({
     refreshTools(key)
     if (mounted.get(key)?.chat.kind === 'group') applyGroupGate(key, turnSendersAllOwner(key))
   }
+  function recoverInput(chatId, key, batch) {
+    const record = store.rejectInput(chatId, key, batch)
+    if (!record) return
+    // 不调用 resetChat。它会清除拒绝发生后才进入队列的新消息。
+    chatLog.bumpRevision()
+    groupRefs.delete(chatId)
+    scenes.forgetRoom(chatId)
+    const keep = (groupBuf.get(chatId) || []).filter(row => !store.excluded(chatId, row.mid))
+    for (const row of keep) if (store.excluded(chatId, row.replyId)) row.quote = null
+    if (groupBuf.has(chatId)) groupBuf.set(chatId, keep)
+    currentMedia()?.discard(chatId, new Set(batch.ids.map(String)))
+    outputSources.delete(chatId)
+    sessionToChat.delete(key)
+    store.sessionAccounts.delete(key)
+    store.sessionPersona.delete(key)
+    turnState.delete(key)
+    clearSeed(key)
+    const rec = mounted.get(key)
+    if (rec) bindings.unmount(rec)
+    mounted.delete(key)
+    log.warn(chatId + '：模型服务拒绝输入，已隔离本轮，连续 ' + record.failures + ' 次')
+    void Promise.resolve().then(() =>
+      (dsh.workspaceRegistry || dsh.get('workspaceRegistry'))?.archiveSession?.(record.sessionId)
+    ).catch(() => log.warn('被拒绝的会话已断开，宿主归档失败'))
+    if (record.failures === 3 && !getConfig().debug) {
+      const account = botOf()
+      const owner = accountOwners(getConfig(), scope.platform, scope.botId).find(row => (row.role ?? 5) === 5)
+      if (account && owner) void Promise.resolve().then(() => account.sendPrivateMessage(owner.userId,
+        '有一个会话连续三次被模型服务拒绝输入，已暂停历史补看。下一条新消息会继续尝试正常对话。'
+      )).catch(() => log.warn('输入拒绝提醒未送达'))
+    }
+  }
   const { pushToSession, clearSeed } = createTurnSubmission({
+    recoverInput,
     prepareImages: async (content) => {
       const account = currentMedia()
       if (!account) return
@@ -726,6 +782,7 @@ export function createHub({
     resetPersonChat,
     resetSessions: archiveSessions,
   } = createSessionReset({
+    forgetTasks: (sid) => tasks.forget(sid),
     scope,
     dsh,
     log,
@@ -778,17 +835,20 @@ export function createHub({
     isDisposed,
     targetForRoom: (id) => targetForAccount(id, botOf()),
     arrival: (id) => arrivals.get(id) || 0,
-    recent: (id) =>
-      chatLogDays()
+    recent: (id, revisit) => {
+      const rows = chatLogDays()
         .slice(-2)
         .flatMap((day) => chatLogOf(day))
         .filter((row) => row.chatId === id && !row.forgottenAt && row.text)
+      if (revisit) return revisitHistory(rows, revisit, botOf()?.selfId, pnow())
+      return rows
         .slice(-10)
         .map((row) => ({
           role: row.who === 'bot' ? 'assistant' : 'user',
           text: String(row.text).slice(0, 240),
           at: row.t,
-        })),
+        }))
+    },
     contactName,
     getConfig,
     log,
@@ -805,7 +865,17 @@ export function createHub({
     activity,
     onActivity,
   })
+  const tasks = createTasks({
+    scope, getConfig, botOf, dsh, log, sendFile, buildTools,
+    current: (room, sid) => !resettingSessions && turnGuard.isCurrentSession(room, sid),
+    wake: directTurns.runTaskReview,
+    rankOf: (target, userId) => services?.('session-authority')?.read(
+      { platform: target.platform, botId: target.botId },
+      { type: target.type, channelId: target.id, userId },
+    ) ?? 0,
+  })
   const { onSessionEvent } = createTurnEvents({
+    recoverInput,
     refreshQueuedTools: refreshChatTools,
     isDisposed,
     selfId: () => activity.selfId,
@@ -854,6 +924,7 @@ export function createHub({
     },
     media: { ...media, faces, stickers, currentMedia },
     conversation: {
+      cancelTask: tasks.cancelText,
       stats,
       logChat,
       recall,
@@ -884,6 +955,7 @@ export function createHub({
   function dispose() {
     if (disposed) return
     disposed = true
+    tasks.dispose()
     deliveryLifetime.abort(disposedError())
 
     stats.save(true)
@@ -972,6 +1044,7 @@ export function createHub({
 
     noteProactive,
     pushToSession,
+    proactiveCooldown: directTurns.proactiveCooldown,
     runTurnInChat: directTurns.runTurnInChat,
     receiveOwnerMessage: directTurns.receiveOwnerMessage,
     runSystemTurn: background.runSystemTurn,

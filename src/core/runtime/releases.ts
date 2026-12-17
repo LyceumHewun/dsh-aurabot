@@ -1,7 +1,8 @@
 import { updateJson } from '../net/update-fetch.ts'
 import type { GithubMirrorOptions } from '../config/github-mirrors.ts'
 import type { DownloadTransport } from '../net/github-download.ts'
-import { compareVersions, developmentManifest } from './update.ts'
+import { legacyManifest, releaseManifest, releaseRows, withFallback } from './update-index.ts'
+import { compareVersions } from './update.ts'
 
 export type PackageRelease = { version: string; url: string; sha256: string; size: number }
 const cache = new Map<string, { until: number; rows: Promise<any[]> }>()
@@ -78,19 +79,19 @@ export function packagesOf(
 }
 export async function frameworkVersions(signal?: AbortSignal, mirrors: GithubMirrorOptions = {}) {
   const repo = 'aureth-labs/dsh-aurabot'
-  try {
-    return packagesOf(await github(repo, signal, mirrors), repo, 'v', true)
-  } catch (error) {
-    signal?.throwIfAborted()
-    const data = (await updateJson(developmentManifest, timeout(signal), mirrors)) as {
-      name: string
-      releases?: unknown[]
-    }
-    if (data.name !== 'dsh-aurabot-qq' || !Array.isArray(data.releases)) throw error
-    const versions = packagesOf(data.releases, repo, 'v', true)
-    if (!versions.length) throw error
+  const parse = (rows: any[]) => {
+    const versions = packagesOf(rows, repo, 'v', true)
+    if (!versions.length) throw Error('没有可校验的 V2 发行包')
     return versions
   }
+  return withFallback(signal,
+    async () => parse(releaseRows(await updateJson(releaseManifest, timeout(signal), mirrors))),
+    () => withFallback(signal, async () => parse(await github(repo, signal, mirrors)), async () => {
+      const data = await updateJson(legacyManifest, timeout(signal), mirrors) as { name: string; releases?: unknown[] }
+      if (data.name !== 'dsh-aurabot-qq' || !Array.isArray(data.releases)) throw Error('发行清单无效')
+      return parse(data.releases)
+    }),
+  )
 }
 export async function pluginVersions(
   entry: { version: string; artifact: { url: string } },

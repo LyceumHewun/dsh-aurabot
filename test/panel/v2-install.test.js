@@ -91,7 +91,7 @@ function setup(t) {
   ]
   const fetcher = { download: () => new Response(payload) }
   t.mock.method(globalThis, 'fetch', async (address, init) =>
-    address.includes('https://api.github.com/')
+    address.includes('https://api.github.com/') || address.endsWith('/v2/releases.json')
       ? Response.json(listing)
       : fetcher.download(init.signal),
   )

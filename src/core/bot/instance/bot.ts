@@ -12,6 +12,7 @@ import { botUser, protocolMethods } from './protocol.ts'
 
 export interface WrapAdapterBotOptions {
   instanceId?: string
+  inRange?: (type: 'private' | 'channel', id: string) => boolean
   inboundEvents?: readonly string[]
   allowed: () => boolean
   log: (message: string) => void
@@ -61,6 +62,8 @@ export function wrapAdapterBot(bot: AdapterBot, options: WrapAdapterBotOptions):
     content: unknown,
     sendOptions?: SendOptions,
   ): Promise<unknown> => {
+    const canSend = () => options.inRange?.(method === 'sendPrivateMessage' ? 'private' : 'channel', targetId) !== false
+    if (!canSend()) return { ok: false, cancelled: true }
     if (!options.allowed()) {
       options.log(`总开关关着（${bot.platform} 适配器没真发）→ ${method} ${targetId}`)
       return { ok: false, simulated: true }
@@ -72,7 +75,7 @@ export function wrapAdapterBot(bot: AdapterBot, options: WrapAdapterBotOptions):
       nextElements?: import('../../../types/core/element.ts').Element[],
       changed?: boolean,
     ) => {
-      if (!options.allowed()) return { ok: false, skipped: true }
+      if (!options.allowed() || !canSend()) return { ok: false, skipped: true }
       let payload: unknown =
         changed && nextElements
           ? typeof prepared === 'string' && nextElements.every((el) => el.type === 'text')
@@ -80,7 +83,7 @@ export function wrapAdapterBot(bot: AdapterBot, options: WrapAdapterBotOptions):
             : nextElements
           : prepared
       payload = await finalizeVoice(payload)
-      if (!options.allowed()) return { ok: false, skipped: true }
+      if (!options.allowed() || !canSend()) return { ok: false, skipped: true }
       return method === 'sendMessage'
         ? bot.sendMessage(targetId, payload, sendOptions)
         : bot.sendPrivateMessage(targetId, payload, sendOptions)

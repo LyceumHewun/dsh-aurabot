@@ -17,6 +17,7 @@ export function createQuoteResolver({
   selfId,
   faceName,
   historyVisible,
+  excluded = (_chatId: string, _id: string) => false,
   imagesOf,
   quoteSource = undefined as SourceLookup | undefined,
 }) {
@@ -81,7 +82,7 @@ export function createQuoteResolver({
     if (!id || !quoteCache) return null
     const chatId = ctx?.chatId || ''
     const room = roomOf(chatId)
-    if (!room || ctx?.quoteDeleted || (ctx?.quote?.id === id && ctx.quote.deletedAt)) return null
+    if (!room || excluded(chatId, id) || ctx?.quoteDeleted || (ctx?.quote?.id === id && ctx.quote.deletedAt)) return null
     const key = `${chatId}|${id}`
     if (quoteCache.has(key)) {
       const cached = quoteCache.get(key)
@@ -91,7 +92,7 @@ export function createQuoteResolver({
       quoteCache.set(key, cached)
       return cached
     }
-    const current = () => currentMedia()?.quotes === quoteCache
+    const current = () => !excluded(chatId, id) && currentMedia()?.quotes === quoteCache
     const out = {
       ok: false,
       who: '',
@@ -138,7 +139,7 @@ export function createQuoteResolver({
         checkedHistory = true
         const hit = await fromHistory(account, room, id, current, ctx?.channelId)
         if (hit) message = hit
-        else if (String(message?.id ?? '') !== id || (!message.content && !message.elements?.length))
+        else if (String(message?.id ?? '') !== id || (local && !message.content && !message.elements?.length))
           message = local
       }
       if (

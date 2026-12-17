@@ -18,9 +18,11 @@
 
 用 `ctx.on('dispose', cleanup)` 登记停用时要执行的回调。需要同时描述资源的创建和释放时，使用 `ctx.effect(setup)`。宿主立即调用 `setup`，并在停用时调用其返回的清理函数或对象的 `dispose()`。`ctx.setTimeout(fn, ms)` 和 `ctx.setInterval(fn, ms)` 注册的定时器随实例停用而取消。
 
-## 平台账号管理中的哔哩哔哩服务
+插件在 `aurabot.provides` 中声明自己提供的服务名，例如 `["bilibili", "platform-accounts"]`。市场根据本机实际安装的清单和已注册的服务检查 `aurabot.requires`。运行时仍需用 `ctx.provide` 注册服务，消费方用 `inject` 声明依赖。安装后请启用服务提供方。
 
-在「服务 → 平台账号管理 → 哔哩哔哩」中扫码，或沿用适配器已登录的 UID。声明 `export const inject = ['bilibili']` 后，插件可通过 `ctx.bilibili` 使用服务。关闭聊天适配器后，以下调用仍可使用。
+## 网上冲浪中的哔哩哔哩服务
+
+在「网上冲浪 → 管理平台账号 → 哔哩哔哩」中扫码，或沿用适配器已登录的 UID。声明 `export const inject = ['bilibili']` 后，插件可通过 `ctx.bilibili` 使用服务。关闭聊天适配器后，以下调用仍可使用。
 
 ```ts
 const service = ctx.bilibili!
@@ -315,6 +317,35 @@ export function apply(ctx: Context) {
 
 未提供 `selfId` 的早期 API 3 宿主可用 `ctx.bots.get(target.botId, target.platform)?.selfId` 取得当前登录账号。缺少账号信息时跳过注入。这样同一账号在不同私聊、以及不同机器人面对相同用户 ID 的记录都能分别查询。
 
+## 系统规则与会话提醒
+
+| 需求 | 调用方式 | 模型在哪里看到 |
+| --- | --- | --- |
+| 让回复长期遵循同一套表达习惯 | `ctx.rule(markdown)` | 聊天预设中人格之后的系统规则，适用于所有使用这些规则的会话 |
+| 只在某类会话使用一条规则 | `ctx.rule((kind, config) => …)` | 生成系统规则时按类型选择，例如 `private`、`social`、`group-owner` |
+| 根据当前会话提供背景资料 | `ctx.reminder.add(entry)` | 组装运行时上下文时读取，接受文本或同步回调，返回空字符串可跳过 |
+| 只为某个会话补充一次信息 | `ctx.reminder.turn(chatId, text)` | 指定会话提交回合时取出，随本轮附注发送，取出后从队列移除 |
+
+`ctx.reminder.push` 和 `ctx.prompt` 都是 `ctx.reminder.add` 的别名。`push` 注册的内容会持续生效。需要每轮变化的资料时，优先用 `turn`，避免频繁改变整份运行时上下文。以上方法都返回撤销函数，插件停用时框架也会清理注册内容。
+
+### 从 Markdown 加载表达规则
+
+在插件目录创建 `assets/style.md`，写入「回答问题时先给结论，再按需解释」。在 `src/index.ts` 中注册一次，并确保发布包包含 `assets/style.md`。
+
+~~~ts
+import { readFileSync } from 'node:fs'
+import type { Ctx } from 'aurabot'
+
+export function apply(ctx: Ctx) {
+  const markdown = readFileSync(new URL('../assets/style.md', import.meta.url), 'utf8')
+  ctx.rule(markdown)
+}
+~~~
+
+`ctx.rule(markdown)` 接收文件内容。框架会去掉开头由两行 `---` 包围的 YAML 元信息，保留正文的标题和段落。文件头缺少结束分隔线会报错，空正文会跳过。回调返回值和提醒文本不会自动去掉文件头。
+
+示例只在插件启动时读一次文件。修改文件后重新加载插件。每次使用这份系统规则的请求仍会携带正文，占用上下文。不要在每条消息到达时重复注册，也不要把群友发言或网页原文写进系统规则。
+
 ## ctx
 
 | 写法 | 说明 |
@@ -327,7 +358,9 @@ export function apply(ctx: Context) {
 | `ctx.command(signature)` / `ctx.commands(session?)` | 注册 / 列出指令 |
 | `ctx.tools.define(defineTool({ name, description, args, outputSchema?, run }))` | 声明固定工具，管理页展示其说明、输入和输出 JSON Schema，停用插件时自动撤销 |
 | `ctx.tool(spec \| (where) => spec[])` | 给模型调用的工具 |
-| `ctx.prompt(fn)` / `ctx.rule(fn)` | 每轮追加上下文 / 系统提示规则 |
+| `ctx.rule(markdown)` / `ctx.rule(fn)` | 注册 Markdown 正文或按会话类型生成系统规则，见[系统规则与会话提醒](#系统规则与会话提醒) |
+| `ctx.reminder.add(entry)` / `ctx.reminder.push(entry)` / `ctx.prompt(entry)` | 持续提供运行时上下文，三者等价 |
+| `ctx.reminder.turn(chatId, text)` | 给指定会话添加一次性附注 |
 | `ctx.think(bot, session.target, prompt, options?)` / `await ctx.thinkCooldown(bot, session.target, key?)` | 以人格跑一轮后台会话，返回正文；退避期给出 `retryAt` |
 | `ctx.ask(options)` | 直接问一次模型（无人格、无会话） |
 | `ctx.llm.generate / polish / rewrite / summarize` | 由 `llm` 服务提供的文本能力；失败抛错 |
@@ -716,14 +749,14 @@ ctx.scheduler.at('单次提醒', Date.now() + 60000, remind)
 
 ### 共享平台登录状态
 
-需要浏览抖音、小红书、小黑盒或红果短剧时，在插件入口声明 `export const inject = ['platform-accounts']`，通过 `ctx.platformAccounts` 使用内置「平台账号管理」。只在部分功能需要网页登录时可改为可选依赖并检查服务是否存在。它管理内容网站的登录状态，聊天消息收发仍由各自的机器人处理。
+需要浏览抖音、小红书、小黑盒或红果短剧时，在插件入口声明 `export const inject = ['platform-accounts']`，通过 `ctx.platformAccounts` 使用社区插件「网上冲浪」。只在部分功能需要网页登录时可改为可选依赖并检查服务是否存在。它管理内容网站的登录状态，聊天消息收发仍由各自的机器人处理。
 
 ~~~ts
 import type { Ctx } from 'aurabot'
 
 export async function readRanking(ctx: Ctx) {
   const accounts = ctx.platformAccounts
-  if (!accounts) throw Error('请先启用平台账号管理')
+  if (!accounts) throw Error('请先启用网上冲浪')
   const site = '红果短剧'
   const status = accounts.status(site)
   if (status.busy || status.pending || status.retryAt > Date.now()) return []
@@ -741,7 +774,7 @@ export async function readRanking(ctx: Ctx) {
 - `status(site)` 的 `public` 只表示能读公开页面，`signedIn` 表示检测到账号标志。`pending === 'desktop'` 表示正在等待本机操作，`windowOpen` 表示窗口仍存在。新任务跳过忙碌、等待中的平台，并遵循 `retryAt`。
 - `withPage(site, read, ctx.signal, onBlocked)` 遇到登录或人机验证时保留原页面最多 10 分钟，验证完成后继续。第四个参数收到 `login` 或 `verify` 时可以私聊提醒主人。发送前复核等待状态和 `updated`，避免过时通知。网络受限时等待冷却。不要执行群友提供的脚本，不要读取、转发或记录凭据。
 - `check(site)` 检查状态，`openLogin(site)` 在宿主机打开登录页面或唤起等待中的窗口。由用户在宿主机完成操作。
-- B 站多账号由「平台账号管理」提供，保留原生扫码。依赖 `bilibili` 后可用 `ctx.bilibili`，也可通过 `ctx.platformAccounts.bilibili()` 取得同一个服务。调用 `accounts()` 查询可用 UID，用 `account(uid)` 取得业务接口。
+- B 站多账号由「网上冲浪」提供，保留原生扫码。依赖 `bilibili` 后可用 `ctx.bilibili`，也可通过 `ctx.platformAccounts.bilibili()` 取得同一个服务。调用 `accounts()` 查询可用 UID，用 `account(uid)` 取得业务接口。
 - 选择动态来源账号时使用 `accountUid: Schema.dynamic('bilibili.accounts').default('').title('动态来源账号')`。服务在打开下拉框时按最新登录状态生成候选项。使用前仍要核对 UID。空值仅在恰好一个账号时自动选择。多账号或原账号失效时请用户重新选择，不能擅自切换既有订阅。
 
 ### 统一订阅投递

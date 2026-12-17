@@ -4,7 +4,7 @@ import type { Element } from '../../../../src/types/core/element.ts'
 const TTL = 30 * 60_000
 
 export function createStickerStash(file?: string) {
-  const stash = new Map<string, { at: number; items: Element[] }>()
+  const stash = new Map<string, { at: number; items: Element[]; mid?: string }>()
   let disposed = false
   let loaded = false
 
@@ -25,7 +25,7 @@ export function createStickerStash(file?: string) {
           v.at <= now &&
           now - v.at < TTL
         ) {
-          stash.set(chatId, { at: Number(v.at) || now, items: v.items })
+          stash.set(chatId, { at: Number(v.at) || now, items: v.items, mid: v.mid })
         }
       }
     } catch (error) {}
@@ -42,12 +42,12 @@ export function createStickerStash(file?: string) {
   }
 
   return {
-    remember(chatId: string, items: Element[]) {
+    remember(chatId: string, items: Element[], mid?: string) {
       if (disposed) return 0
       load()
       const list = (items || []).slice(0, 4)
       if (!list.length) return 0
-      stash.set(chatId, { at: Date.now(), items: list })
+      stash.set(chatId, { at: Date.now(), items: list, mid })
       save()
       return list.length
     },
@@ -58,8 +58,10 @@ export function createStickerStash(file?: string) {
       const i = Number(index) - 1
       return Number.isInteger(i) && i >= 0 && i < s.items.length ? s.items[i] : null
     },
-    clear(chatId: string) {
+    clear(chatId: string, ids?: Set<string>) {
       load()
+      const mid = stash.get(chatId)?.mid
+      if (ids && mid && !ids.has(String(mid))) return
       if (stash.delete(chatId)) save()
     },
     dispose() {

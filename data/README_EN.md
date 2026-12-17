@@ -16,6 +16,8 @@ https://github.com/aureth-labs/dsh-aurabot/archive/refs/heads/v2.tar.gz
 
 **Overview** checks for verified commits even when the version number stays the same. Use **Global settings → V2 framework version** to reinstall an available release. V2 keeps all final and Candy releases. Once a new beta is verified, only the latest beta package across all 2.x versions is retained. Older source tags remain available. The [V2 installer](https://github.com/aureth-labs/dsh-aurabot/releases/download/v2-latest/aurabot.tgz) has a permanent download address.
 
+The permanent `v2-latest/aurabot.tgz` address serves the same package as the current versioned release. Existing installation links still work. The `v2-development` entry provides update metadata for older clients.
+
 [Installation guide](https://aureth-labs.github.io/dsh-aurabot-qq-docs/guide/install-aurabot) · [Try the chat sandbox](https://aureth-labs.github.io/dsh-aurabot-qq-docs/guide/platforms/sandbox) · [Connect a platform](https://aureth-labs.github.io/dsh-aurabot-qq-docs/guide/platforms/)
 
 ## Development and contributions

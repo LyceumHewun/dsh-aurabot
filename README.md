@@ -16,6 +16,8 @@ https://github.com/aureth-labs/dsh-aurabot/archive/refs/heads/v2.tar.gz
 
 默认按提交检查更新。版本号没变也可在「概览」更新，在「全局设置 → V2 框架版本」可重装已发布的版本。V2 正式版和 Candy 稳定版均保留。所有 2.x 版本共用一个 Beta 发布通道，新的 Beta 通过验证后仅保留最新的 Beta 发行包，旧版源码标签保留。需要固定的安装地址时，使用 [V2 安装包](https://github.com/aureth-labs/dsh-aurabot/releases/download/v2-latest/aurabot.tgz)。
 
+固定地址 `v2-latest/aurabot.tgz` 与当前版本号下的安装包内容相同，适合收藏。已有安装链接继续有效。`v2-development` 提供旧版客户端检查更新所需的清单，安装时无需下载它。
+
 [图文安装指南](https://aureth-labs.github.io/dsh-aurabot-qq-docs/guide/install-aurabot) · [在沙盒试聊](https://aureth-labs.github.io/dsh-aurabot-qq-docs/guide/platforms/sandbox) · [接入聊天平台](https://aureth-labs.github.io/dsh-aurabot-qq-docs/guide/platforms/)
 
 ## 开发与贡献

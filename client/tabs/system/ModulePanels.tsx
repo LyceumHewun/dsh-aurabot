@@ -1,4 +1,4 @@
-import { PlatformAccountsPanel } from '../../../packages/modules/platform-accounts/web/Panel.tsx'
+import { GalleryPanel } from '../../../packages/modules/gallery/Panel.tsx'
 import { SubscriptionBoard } from '../../../packages/modules/subscriptions/web/Panel.tsx'
 import { VersionDialog } from '../../core/ui/VersionDialog.tsx'
 import { SchemaRows } from './SchemaRows.tsx'
@@ -654,7 +654,7 @@ function PluginMarket({ st, toast, reload, go }) {
               {busy === m.id ? progText('安装') : '安装'}
             </Btn>
           ) : null}
-          {m.installed && !m.foreign ? (
+          {m.installed && !m.foreign && !m.modified ? (
             <Btn small kind="primary" disabled={Boolean(busy)} onClick={() => install(m)}>
               {busy === m.id ? progText('更新') : m.update ? '更新' : '版本'}
             </Btn>
@@ -1095,6 +1095,13 @@ function installedField(moduleId, field) {
   return legacyRoles[field.key] ? { ...field, role: legacyRoles[field.key] } : field
 }
 
+function visibleSettings(m, values) {
+  const managed = m.id === 'adapter-onebot' && values?.connectionMode === 'notrainmeow'
+  return (m.settings || []).filter((field) =>
+    !(managed && ['wsUrl', 'wsToken', 'httpEnabled', 'httpUrl', 'httpToken'].includes(field.key))
+    && fieldVisible(field, values))
+}
+
 function ExtPage({
   st,
   boot = undefined,
@@ -1231,7 +1238,7 @@ function ExtPage({
         <SchemaRows
           requiredLabel="启动时必填"
           sections={m.configSections}
-          fields={(m.settings || []).filter((s) => fieldVisible(s, values))}
+          fields={visibleSettings(m, values)}
           values={values}
           savedFlags={item.config}
           render={(s) => (
@@ -1286,7 +1293,7 @@ function ExtPage({
       onChange={(value) => setSettings({ [s.key]: value })}
     />
   )
-  const visible = (m.settings || []).filter((s) => fieldVisible(s, effectiveDraftSettings))
+  const visible = visibleSettings(m, effectiveDraftSettings)
   return (
     <div className="ab-grid">
       {embedded && m.usage && <PluginUsage usage={m.usage} />}
@@ -1305,7 +1312,7 @@ function ExtPage({
       )}
       {visible.length > 0 ||
       (m.errors || []).length ||
-      (m.id !== 'subscriptions' && m.id !== 'platform-accounts' && !m.panel && !m.usage && !m.configUnavailable) ? (
+      (m.id !== 'subscriptions' && m.id !== 'gallery' && !m.panel && !m.usage && !m.configUnavailable) ? (
         <Card
           title={embedded ? m.name : visible.length ? '插件配置' : '插件说明'}
           className="ab-schema-form"
@@ -1346,7 +1353,7 @@ function ExtPage({
           ) : null}
         </Card>
       ) : null}
-      {m.id === 'platform-accounts' && m.running && <PlatformAccountsPanel go={go} toast={toast} />}
+      {m.id === 'gallery' && m.running && <GalleryPanel toast={toast} />}
       {m.id === 'subscriptions' && m.running && (
         <SubscriptionBoard
           go={go}

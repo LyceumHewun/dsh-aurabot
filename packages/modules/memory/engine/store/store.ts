@@ -66,6 +66,8 @@ async function openScopedMemories(
     if (restoring) unlinkSync(restore)
   }
   const data = new Map((await db.get(table, {})).map((row) => [row.scope, row]))
+  // 只排队短写入，后台模型推理和只读查询无需等锁。相同 scope 的不同句柄共用队列。
+  const writers = new Map<string, Promise<void>>()
   function open(scope: string) {
     type Draft = { state: MemoryState; version: number; changed: boolean }
     const drafts = new AsyncLocalStorage<Draft>()
@@ -77,7 +79,13 @@ async function openScopedMemories(
       await db.withTransaction(async (tx) => {
         const [row] = await tx.get(table, { scope }, { fields: ['version'] })
         if (closed) throw Error('记忆库已关闭')
-        if ((row?.version ?? 0) !== draft.version) throw new MemoryConflictError()
+        if ((row?.version ?? 0) !== draft.version) {
+          // 热重载后旧句柄也可能已提交，不能只刷新进程内的旧快照。
+          const [latest] = await tx.get(table, { scope })
+          if (latest) data.set(scope, latest)
+          else data.delete(scope)
+          throw new MemoryConflictError()
+        }
         await tx.upsert(table, [next])
       })
       data.set(scope, next)
@@ -99,8 +107,29 @@ async function openScopedMemories(
       if (draft.changed) return commit(draft).then(() => result as Awaited<T>)
       return result
     }
+
+    // 供可重放的同步操作使用。不得传入调模型、发消息或其他异步副作用。
+    function write<T>(action: () => T) {
+      if (drafts.getStore()) return run(action)
+      const result = (writers.get(scope) ?? Promise.resolve()).then(async () => {
+        for (let attempt = 0; ; attempt++) {
+          try {
+            return await run(action)
+          } catch (error) {
+            if (!isMemoryConflict(error) || attempt >= 3) throw error
+          }
+        }
+      })
+      const release = () => {
+        if (writers.get(scope) === tail) writers.delete(scope)
+      }
+      const tail = result.then(release, release)
+      writers.set(scope, tail)
+      return result
+    }
     return {
       run,
+      write,
       async checkpoint() {
         const draft = drafts.getStore()
         if (draft?.changed) await commit(draft)

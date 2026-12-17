@@ -18,6 +18,7 @@ export interface CommunityModuleEntry {
   source: string
   minPluginVersion: string
   api: number
+  provides?: string[]
   requires?: string[]
   artifact: { url: string; size: number; sha256: string; mirror?: string }
 }
@@ -152,6 +153,8 @@ export function parseCatalog(value: unknown): CommunityIndex {
       typeof entry.version !== 'string' ||
       typeof entry.minPluginVersion !== 'string' ||
       !Number.isInteger(entry.api) ||
+      (entry.provides !== undefined &&
+        (!Array.isArray(entry.provides) || !entry.provides.every((id) => typeof id === 'string'))) ||
       (entry.requires !== undefined &&
         (!Array.isArray(entry.requires) || !entry.requires.every((id) => typeof id === 'string')))
     ) {

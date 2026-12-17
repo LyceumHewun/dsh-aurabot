@@ -19,6 +19,7 @@ export function stickerLabel(raw: unknown) {
 }
 
 export interface StickerLabel {
+  title?: string
   name: string
   tags: string[]
   category?: string

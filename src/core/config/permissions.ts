@@ -115,6 +115,7 @@ const toolFeatures: Record<string, Feature> = {
   workspace_attachment: 'attachments',
   read_file: 'attachments',
   read_forward: 'attachments',
+  read_bilibili_video: 'web',
   workspace_output: 'outputs',
   workspace_environment: 'environment',
   draw_image: 'drawing',
@@ -138,7 +139,7 @@ const toolFeatures: Record<string, Feature> = {
   device_control: 'harness',
 }
 export function toolFeature(name: string): Feature {
-  if (name.startsWith('purpose_')) return 'planning'
+  if (name.startsWith('purpose_') || name === 'autotelic_revisit') return 'planning'
   if (name === 'autotelic_run_python' || name === 'autotelic_write_module') return 'harness'
   if (name.startsWith('browser_') || name === 'web_search') return 'web'
   return Object.hasOwn(toolFeatures, name) ? toolFeatures[name] : 'tools'

@@ -330,6 +330,8 @@ interface AuraContext {
 
   prompt(fn: string | ((where: ToolContext) => string | string[] | null | undefined)): () => void
 
+  /** 注册一段静态系统规则。传入 Markdown 文本，开头的 YAML 元信息会在注册时移除。 */
+  rule(markdown: string): () => void
   rule(
     fn: (kind: string, config: Record<string, any>) => string | string[] | null | undefined,
   ): () => void
@@ -494,6 +496,15 @@ interface AuraContext {
   readonly proactive: ProactiveFacade
 
   readonly harness: Record<string, any>
+  /** 仅供账号服务提供方初始化底层协议。消费方使用 ctx.bilibili。 */
+  createPlatformAccountBackend?(): {
+    profileRoot: string
+    provider: import('./bilibili.js').BilibiliService
+    forget(uid: string): void
+    startScan(requestId: string): string
+    status(ticket: string): object
+    cancel(ticket: string): void
+  }
   readonly platformAccounts?: import('./platform-accounts.js').PlatformAccounts
   readonly bilibili?: import('./bilibili.js').BilibiliService
   readonly bots: BotsAccessor

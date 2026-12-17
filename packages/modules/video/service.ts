@@ -1,5 +1,6 @@
 import { open } from 'node:fs/promises'
 import { h } from 'aurabot'
+import { generationReference } from '../../../src/core/message/media/generation-reference.ts'
 import { mimeOf } from '../../../src/core/message/media/inspect.ts'
 import type { GenerateVideoOptions, PluginContext } from '../../../src/types/plugin/ctx.ts'
 import { customGenerate, minimaxGenerate, videoFile, videoReady } from './providers.ts'
@@ -16,7 +17,9 @@ export function videoService(ctx: PluginContext) {
     busy = true
     try {
       const cfg = ctx.root.config
-      const frame = options.firstFrame && Buffer.from(options.firstFrame)
+      const frame =
+        options.firstFrame &&
+        (await generationReference(Buffer.from(options.firstFrame), cfg.local?.ffmpegPath))
       const mime = frame && mimeOf(frame)
       if (frame && !mime?.startsWith('image/')) throw Error('首帧需要图片')
       const args = {

@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs'
+import { mainTool } from '../subagent/policy.ts'
 import { creationNotice, fullHost, permits } from '../../../../src/core/config/permissions.ts'
 import { deferredChatTools } from '../../../../src/core/module/kernel/chat-tools.ts'
 import { type MountedRec, sessionKey } from '../context/context.ts'
@@ -24,7 +25,7 @@ const groupReadingGuide = readFileSync(
 export function createSessionBindings({
   authorityFor = (_key, _chat) => 1,
   log,
-  getConfig,
+  getConfig = (): any => ({}),
   random,
   outbound,
   cleaningFor,
@@ -55,7 +56,8 @@ export function createSessionBindings({
       if (typeof off === 'function') off()
       return null
     } catch (error) {
-      const m = /known global tools?\s*[:：]\s*([^]*)$/.exec(String((error && error.message) || ''))
+      const detail = String(error?.message || '').replace('known inherited tools:', 'known global tools:')
+      const m = /known global tools?\s*[:：]\s*([^]*)$/.exec(detail)
       if (!m) return null
       return m[1]
         .split(',')
@@ -151,7 +153,10 @@ export function createSessionBindings({
     const mergedTools = []
     const seenToolNames = new Set<string>()
     const deferred = deferredChatTools(tools).map(tool => ({ ...tool, deferLoading: true }))
+    const delegate = chat.kind !== 'system'
     for (const tool of [...tools, ...legacy, ...deferred]) {
+      if (turnState.get(sid)?.turnToken?.review && tool.name !== 'aura-tool-task') continue
+      if (delegate && !mainTool(tool.name || '')) continue
       if (!tool?.name || seenToolNames.has(tool.name)) continue
       seenToolNames.add(tool.name)
       mergedTools.push(tool)
@@ -180,6 +185,7 @@ export function createSessionBindings({
     const toolsKey = JSON.stringify({
       tools: mergedTools.map(({ name, description, parameters, deferLoading }) => [name, description, parameters, deferLoading]),
       denied,
+      delegate,
       gen,
       account: botSelfId(),
     })
@@ -191,6 +197,14 @@ export function createSessionBindings({
     if (prev) unmount(prev)
     const offs = []
 
+    if (delegate) {
+      try {
+        const allowed = (knownGlobalNames(agent) || []).filter(mainTool)
+        offs.push(agent.ctx.tools.restrict({ allow: allowed }))
+      } catch (error) {
+        log.warn('主会话工具列表收起失败，执行时仍会拦截：', error.message)
+      }
+    }
     if (denied.length) {
       try {
         offs.push(agent.ctx.tools.restrict({ deny: denied }))
@@ -266,6 +280,8 @@ export function createSessionBindings({
                 await pending
                 assertActive()
               }
+              if (chat.kind !== 'system' && !mainTool(reg.name))
+                return { ok: false, message: '操作需要委派。' }
               return reg.execute(args, exec)
             },
           })
@@ -370,6 +386,8 @@ export function createSessionBindings({
       try {
         const key = sessionKey(sessionId)
         const rank = authorityFor(key, chat)
+        if (chat.kind !== 'system' && rank > 0 && mounted.get(key)?.level !== 'chat' && !turnState.get(key)?.turnToken?.review)
+          parts.push('脚本、本机文件编辑、浏览器操作和耗时任务先用一句 <message> 回应，再用 aura-tool-task start 派活，只传必要目标、材料和验收标准，接单成功后结束本轮，工具不可用时如实告知。无需轮询，任务结束会自动通知。询问进度用 status，明确补充要求用 steer，明确说算了、不做了用 cancel。仅当发起人明确要求时用 resume 核对进度后继续或 retry 重新执行，多项任务先问清。闲聊不派活，不转发给子会话。')
         const rec = mounted.get(key)
         const level = rec?.level
         if (requestNote && (rank < 2 || rank === 5)) parts.push(requestNote)

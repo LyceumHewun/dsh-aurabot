@@ -125,9 +125,7 @@ function Stickers({ st, draft, setDraft, toast }) {
             <div className="ab-sticker-mode">{f.choices('stickers.collectWho', collectors)}</div>
           </Row>
         ) : null}
-        <Row label="每小时最多收（张）">
-          {f.num('stickers.maxPerHour', { min: 0 })}
-        </Row>
+        <Row label="每小时最多收（张）">{f.num('stickers.maxPerHour', { min: 0 })}</Row>
         <Row
           label="表情库最多存（张）"
           hint="平台收藏表情有数量上限，满了就收不进去了。超过这个数会自动清掉最少用的偷来的表情（你自己加的不会动）"
@@ -238,9 +236,7 @@ function AccountLibrary({ st, toast }) {
   }))
   const scope = options.some((o) => o.value === selected)
     ? selected
-    : !selected && options.length === 1
-      ? options[0].value
-      : ''
+    : (options[accounts.findIndex((row) => row.platform !== 'sandbox')] || options[0])?.value || ''
   return (
     <Card title="账号表情库">
       {options.length ? (
@@ -318,7 +314,48 @@ function Library({ scope, toast }) {
   const [dropRemote, setDropRemote] = useState(true)
 
   const [job, setJob] = useState(null)
-  const [redoAll, setRedoAll] = useState(false)
+  const [batch, setBatch] = useState(null)
+  const [starting, setStarting] = useState(false)
+  const importing = !!batch?.running
+  useEffect(() => {
+    let live = true
+    let timer
+    async function status() {
+      try {
+        const r = await get(scoped('/sticker/import-status'))
+        if (!live) return
+        if (!r || r.ok === false) {
+          if (importing) timer = setTimeout(status, 2000)
+          return
+        }
+        setBatch(r)
+        if (!r.running && importing) {
+          bustCache()
+          load()
+          toast(r.message, r.failed ? 'err' : 'ok')
+        }
+        if (!r.running) return
+      } catch {
+        if (!importing) return
+      }
+      if (live) timer = setTimeout(status, 700)
+    }
+    void status()
+    return () => {
+      live = false
+      clearTimeout(timer)
+    }
+  }, [importing, batch?.id, job?.running, items])
+  const beginImport = async () => {
+    setStarting(true)
+    try {
+      const r = await post(scoped('/sticker/import-favorites'), { background: true })
+      if (r.ok === false) return toast(r.message, 'err')
+      setBatch(r)
+    } finally {
+      setStarting(false)
+    }
+  }
   const shown = useRef(0)
   const jobRunning = Boolean(job && job.running)
 
@@ -353,14 +390,19 @@ function Library({ scope, toast }) {
       clearInterval(timer)
     }
   }, [jobRunning])
-  const startCaption = async () => {
-    const r = await post(scoped('/sticker/caption-all'), { all: redoAll })
+  const startCaption = async (selection: { md5s?: string[]; batch?: string } = {}) => {
+    setStarting(true)
+    const r = await post(scoped('/sticker/caption-all'), selection).finally(() =>
+      setStarting(false),
+    )
     if (!r.ok) {
       toast(r.message || '没开始', 'err')
       return
     }
     toast(r.message || '开始了')
     if (!r.total) return
+    setPicking(false)
+    setPicked([])
     shown.current = 0
     setJob({
       running: true,
@@ -439,7 +481,7 @@ function Library({ scope, toast }) {
           kind="ghost"
           onClick={() => setPicked(allPicked ? [] : (items || []).map((i) => i.md5))}
         >
-          {allPicked ? '全不选' : '全选'}
+          {allPicked ? '全不选' : hasMore ? '全选已加载' : '全选'}
         </Btn>,
         <Btn
           key="inv"
@@ -450,6 +492,14 @@ function Library({ scope, toast }) {
           }
         >
           反选
+        </Btn>,
+        <Btn
+          key="redo"
+          small
+          disabled={!picked.length || jobRunning || starting || importing}
+          onClick={() => startCaption({ md5s: picked })}
+        >
+          重做所选
         </Btn>,
         <label
           key="qq"
@@ -502,39 +552,40 @@ function Library({ scope, toast }) {
         <Btn key="up" small onClick={() => fileRef.current && fileRef.current.click()}>
           ＋ 上传
         </Btn>,
-        favorites && (
-          <Btn
-            key="imp"
-            small
-            title="把机器人账号的收藏里已有的表情导进来"
-            onClick={async () => {
-              toast('正在从平台收藏导入…')
-              const r = await post(scoped('/sticker/import-favorites'))
-              toast(r.message, r.ok === false ? 'err' : 'ok')
-              load()
-            }}
-          >
-            从平台收藏导入
-          </Btn>
-        ),
+        favorites &&
+          (batch?.pending && !importing ? (
+            <React.Fragment key="batch">
+              <Btn
+                small
+                disabled={starting || jobRunning}
+                onClick={() => startCaption({ batch: batch.id })}
+              >
+                将刚导入的表情包全部重做（{batch.pending}）
+              </Btn>
+              <Btn small kind="ghost" disabled={starting || jobRunning} onClick={beginImport}>
+                再次导入
+              </Btn>
+            </React.Fragment>
+          ) : (
+            <Btn
+              key="imp"
+              small
+              disabled={starting || importing || jobRunning}
+              onClick={beginImport}
+            >
+              {importing ? '正在导入…' : '从平台收藏导入'}
+            </Btn>
+          )),
         <Btn
           key="ai"
           small
           kind="primary"
-          disabled={jobRunning}
+          disabled={jobRunning || starting || importing}
           title="后台补全缺少描述或分类的表情，可用于整理旧图库"
-          onClick={startCaption}
+          onClick={() => startCaption()}
         >
           AI 补全标签
         </Btn>,
-        <label
-          key="redo"
-          className="ab-small ab-muted"
-          title="勾上以后连已经有名字的也重新起一遍（会重新花模型调用）"
-        >
-          <input type="checkbox" checked={redoAll} onChange={(e) => setRedoAll(e.target.checked)} />
-          {' 全部重做'}
-        </label>,
         <Btn
           key="pick"
           small
@@ -568,6 +619,20 @@ function Library({ scope, toast }) {
       }
       right={<div className="ab-flex">{bar}</div>}
     >
+      {batch?.id && (
+        <div className="sticker-import" role="status">
+          {importing ? (
+            <>
+              <progress value={batch.total ? batch.done : undefined} max={batch.total || 1} />
+              {batch.total
+                ? `已处理 ${batch.done} / ${batch.total} · 新增 ${batch.added} · 已有 ${batch.existed} · 失败 ${batch.failed}`
+                : '正在读取平台收藏…'}
+            </>
+          ) : (
+            batch.message
+          )}
+        </div>
+      )}
       {job ? (
         <div className="ab-flex sticker-job">
           {job.running ? (
@@ -618,10 +683,7 @@ function Library({ scope, toast }) {
       {items === null ? (
         <Empty icon="⏳" text="加载中…" />
       ) : items.length === 0 ? (
-        <Empty
-          icon="🐳"
-          text="表情库还是空的。可以上传图片，或开启偷表情并选择收藏来源。"
-        />
+        <Empty icon="🐳" text="表情库还是空的。可以上传图片，或开启偷表情并选择收藏来源。" />
       ) : (
         <div className={cx('ab-stickers', picking && 'picking')}>
           {items.map((it) => (
@@ -636,6 +698,10 @@ function Library({ scope, toast }) {
               picking={picking}
               selected={picked.includes(it.md5)}
               onToggle={toggle}
+              onPick={() => {
+                setPicking(true)
+                setPicked([it.md5])
+              }}
             />
           ))}
         </div>
@@ -663,89 +729,173 @@ function StickerCell({
   picking,
   selected,
   onToggle,
+  onPick,
 }) {
+  const modal = useRef(null)
+  const press = useRef(null)
+  const held = useRef(false)
+  const stop = () => clearTimeout(press.current)
+  useEffect(() => stop, [])
+
   const [draft, setDraft] = useState(null)
   const [hint, setHint] = useState('')
   const [busy, setBusy] = useState(false)
-  const fields = { name: '名称', description: '画面描述', subject: '角色或主体', category: '用途或情绪', tags: '标签（空格分隔）' }
-  const begin = () => setDraft({
-    name: it.name || '', description: it.description || '', subject: it.subject || '',
-    category: it.category || '', tags: (it.tags || []).join(' '), expected: it.edited || it.revision || '',
-  })
-  const close = () => { setDraft(null); setHint('') }
+  const [error, setError] = useState('')
+  const fields = {
+    name: '名称',
+    description: '画面描述',
+    subject: '角色或主体',
+    category: '用途或情绪',
+    tags: '标签（空格分隔）',
+  }
+  const begin = () =>
+    setDraft({
+      name: it.name || '',
+      description: it.description || '',
+      subject: it.subject || '',
+      category: it.category || '',
+      tags: (it.tags || []).join(' '),
+      expected: it.edited || it.revision || '',
+    })
+  useEffect(() => {
+    if (!draft) return
+    const dialog = modal.current
+    dialog.showModal()
+    return () => dialog.close()
+  }, [!!draft])
+  const close = () => {
+    setDraft(null)
+    setHint('')
+    setError('')
+  }
   async function save(ai: boolean) {
     if (busy || !draft) return
     setBusy(true)
     try {
-      const body = ai ? { hint: hint.trim(), expected: draft.expected }
+      const body = ai
+        ? { hint: hint.trim(), expected: draft.expected }
         : { ...draft, tags: draft.tags.split(/[\s,，、#]+/).filter(Boolean) }
       const r = await post(scoped('/sticker/rename'), { md5: it.md5, ...body })
-      if (!r.ok) return toast(r.message || '无法修改表情', 'err')
+      if (!r.ok) return setError(r.message || '无法修改表情')
       if (onEdited) onEdited(it.md5, r.item)
       else onChanged()
       close()
       toast('已更新这张表情', 'ok')
     } catch {
-      toast('未能保存，请检查连接后重试', 'err')
-    } finally { setBusy(false) }
+      setError('未能保存，请检查连接后重试')
+    } finally {
+      setBusy(false)
+    }
   }
   return (
-    <div
-      className={cx('ab-sticker', draft && !picking && 'editing', picking && 'pick', selected && 'on')}
-      onClick={picking ? () => onToggle(it.md5) : undefined}
-      title={picking ? (selected ? '再点一下取消选中' : '点一下选中这张') : undefined}
-    >
-      <img
-        src={API + scoped('/sticker/image?md5=' + it.md5)}
-        alt={it.description || it.name || '表情'}
-        loading="lazy"
-      />
-      {picking && <span className="ck">{selected ? '✓' : ''}</span>}
-      {draft && !picking ? (
-        <div className="sticker-editor">
-          {Object.entries(fields).map(([key, label]) => (
-            <label key={key}>{label}
-              <input className="ab-input" value={draft[key]} disabled={busy}
-                maxLength={({ name: 12, description: 80, subject: 24, category: 12 })[key] || 60}
-                onChange={e => setDraft({ ...draft, [key]: e.target.value })} />
-            </label>
-          ))}
-          <div className="ab-flex">
-            <Btn small disabled={busy} onClick={() => save(false)}>保存</Btn>
-            <Btn small kind="ghost" disabled={busy} onClick={close}>取消</Btn>
-          </div>
-          <label>按已保存的标注纠正
-            <textarea className="ab-input" rows={2} maxLength={300} placeholder="例如，抱着礼盒的是米雪儿" value={hint}
-              disabled={busy} onChange={e => setHint(e.target.value)} />
-          </label>
-          <Btn small disabled={!hint.trim() || busy} onClick={() => save(true)}>{busy ? '处理中…' : 'AI 纠正这张'}</Btn>
-        </div>
-      ) : (
-        <>
-          <strong className="nm">{it.name || '未命名'}</strong>
-          <small className="ab-muted">{[it.subject, it.description, it.category, ...(it.tags || [])].filter(Boolean).join(' · ') || '尚无画面索引'}</small>
-          {!picking && <Btn small onClick={begin}>编辑标注</Btn>}
-        </>
-      )}
-      {picking ? null : (
-        <button
-          type="button"
-          className="ab-btn sm danger x"
-          title="删除" aria-label="删除表情"
-          disabled={busy}
-          onClick={async () => {
-            if (!(await confirmAction('删掉这张表情？（平台收藏里也会删）'))) return
-            const r = await post(scoped('/sticker/delete'), { md5: it.md5 })
-            if (r.ok) {
-              if (onDeleted) onDeleted(it.md5)
-              else onChanged()
-            }
+    <>
+      <button
+        type="button"
+        className={cx('ab-sticker', picking && 'pick', selected && 'on')}
+        aria-pressed={picking ? selected : undefined}
+        onPointerDown={(e) => {
+          held.current = false
+          if (picking || e.button !== 0) return
+          press.current = setTimeout(() => {
+            held.current = true
+            onPick()
+          }, 500)
+        }}
+        onPointerLeave={stop}
+        onPointerUp={stop}
+        onPointerCancel={stop}
+        onContextMenu={(e) => e.preventDefault()}
+        onClick={() => {
+          if (held.current) {
+            held.current = false
+            return
+          }
+          picking ? onToggle(it.md5) : begin()
+        }}
+      >
+        <img
+          src={API + scoped('/sticker/image?md5=' + it.md5)}
+          draggable={false}
+          alt={it.description || it.name || '表情'}
+          loading="lazy"
+        />
+        {picking && <span className="ck">{selected ? '✓' : ''}</span>}
+        <strong className="nm">{it.name || '未命名'}</strong>
+      </button>
+      {draft && (
+        <dialog
+          ref={modal}
+          className="ab-dialog sticker-details"
+          aria-label="编辑表情标注"
+          onCancel={(e) => {
+            e.preventDefault()
+            if (!busy) close()
           }}
         >
-          ✕
-        </button>
+          <div className="sticker-editor">
+            <img src={API + scoped('/sticker/image?md5=' + it.md5)} alt={it.name || '表情'} />
+            {error && (
+              <p role="alert" className="sticker-warning">
+                {error}
+              </p>
+            )}
+            {Object.entries(fields).map(([key, label]) => (
+              <label key={key}>
+                {label}
+                <input
+                  className="ab-input"
+                  value={draft[key]}
+                  disabled={busy}
+                  maxLength={{ name: 12, description: 80, subject: 24, category: 12 }[key] || 60}
+                  onChange={(e) => setDraft({ ...draft, [key]: e.target.value })}
+                />
+              </label>
+            ))}
+            <div className="ab-flex">
+              <Btn small disabled={busy} onClick={() => save(false)}>
+                保存
+              </Btn>
+              <Btn small kind="ghost" disabled={busy} onClick={close}>
+                取消
+              </Btn>
+            </div>
+            <label>
+              按已保存的标注纠正
+              <textarea
+                className="ab-input"
+                rows={2}
+                maxLength={300}
+                placeholder="例如，抱着礼盒的是米雪儿"
+                value={hint}
+                disabled={busy}
+                onChange={(e) => setHint(e.target.value)}
+              />
+            </label>
+            <Btn small disabled={!hint.trim() || busy} onClick={() => save(true)}>
+              {busy ? '处理中…' : 'AI 纠正这张'}
+            </Btn>
+            <button
+              type="button"
+              className="ab-btn sm danger"
+              disabled={busy}
+              onClick={async () => {
+                if (!(await confirmAction('删掉这张表情？（平台收藏里也会删）'))) return
+                setBusy(true)
+                const r = await post(scoped('/sticker/delete'), { md5: it.md5 }).finally(() =>
+                  setBusy(false),
+                )
+                if (!r.ok) return setError(r.message || '删除失败')
+                close()
+                if (onDeleted) onDeleted(it.md5)
+                else onChanged()
+              }}
+            >
+              删除表情
+            </button>
+          </div>
+        </dialog>
       )}
-    </div>
+    </>
   )
 }
 

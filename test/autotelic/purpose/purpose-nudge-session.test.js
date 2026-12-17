@@ -193,7 +193,8 @@ test('runTurnInChat：suppressDelivery 状态用完即清，不残留给下一�
   assert.equal(s.fake.agents.size, 2, '主动草稿与普通私聊必须分属两个会话')
   await s.hub.runTurnInChat(CHAT, '主动找主人', { noTools: true, suppressDelivery: true })
   assert.equal(s.fake.agents.size, 2, '重复主动生成复用独立会话')
-  assert.ok([...s.fake.agents.values()].every((agent) => agent.guestLocked === 0))
+  assert.deepEqual([...s.fake.agents.values()].map(agent => agent.guestLocked).sort(), [0, 1],
+    '仅普通主会话保留委派限制，独立草稿不残留临时锁')
 })
 
 test('独立生成时不锁前台工具，迟到的模型回复不能投递', { timeout: 3000 }, async (t) => {

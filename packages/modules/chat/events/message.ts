@@ -83,7 +83,7 @@ export function createIncomingMessages({
     const botSender = !admin && Boolean(policy.isBot?.(session.bot, session.userId) ?? session.author?.isBot)
     const senderRole = admin ? 'owner' : botSender ? 'bot' : senderAuthority >= 4 ? 'admin' : 'member'
     const msg = parseInbound(session, faces.nameOf)
-    if (msg.userId === activity.selfId) return
+    if (msg.userId === activity.selfId || store.excluded?.(msg.chatId, session.deletedId || msg.messageId)) return
     const limits = mediaLimits(cfg.media)
     const incoming = msg.media
     const accepted = new Set(incoming.slice(0, limits.maxImages))
@@ -112,8 +112,8 @@ export function createIncomingMessages({
     stats.bump('received')
 
     const allowed = checkAllowed(cfg, msg)
-    if (allowed.allowed && cfg.enabled && msg.kind === 'private') {
-      activity.lastPrivateAt.set(msg.userId, now)
+    if (allowed.allowed && cfg.enabled) {
+      if (msg.kind === 'private') activity.lastPrivateAt.set(msg.userId, now)
       conversation.noteArrival?.(msg.chatId)
     }
     let groupEntry = null
@@ -156,7 +156,7 @@ export function createIncomingMessages({
       const stillEligible = () =>
         currentMedia() === account && !wasCleared() &&
         canCollectSticker(getConfig(), { ...msg, authority: policy.currentLevel?.(session.bot, msg.userId) ?? senderAuthority })
-      account.stickers.remember(msg.chatId, msg.stickers)
+      account.stickers.remember(msg.chatId, msg.stickers, msg.messageId)
       for (const sticker of msg.stickers) {
         void stickers
           .collect(sticker, msg.chatId, stillEligible)
@@ -310,6 +310,17 @@ export function createIncomingMessages({
       (session.elements?.length && session.elements.every((el) => el.type === 'onebot:poke'))
     if (poke ? triggers.poke !== true : msg.kind === 'private' && triggers.private === false) {
       await logIncoming()
+      return
+    }
+    const stop = !msg.atOthers && (!msg.replyId || quotedBot) &&
+      conversation.cancelTask?.(msg.chatId, msg.userId, msg.wakeText)
+    if (stop === 'cancelled') {
+      await logIncoming()
+      return
+    }
+    if (stop === 'clarify') {
+      await logIncoming()
+      await conversation.sendText(msg.chatId, '你有多个任务正在执行。请发「取消任务 任务编号」指定一个，也可以先问我任务进度。')
       return
     }
     let mode = 'must'

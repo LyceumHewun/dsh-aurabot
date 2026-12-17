@@ -5,7 +5,6 @@ import { RollbackProgress, useRollbackProgress } from './V1Rollback.tsx'
 import styles from './welcome-appearance.css'
 
 const choices = [
-  ['clear', '清除全部 V1 数据', '从 V2 默认设置开始，不沿用旧人格和历史记录。'],
   ['import', '保留并迁移数据', '只导入你勾选的内容，原文件仍留在原处。'],
   ['backup', '备份后迁移', '先保存完整的 V1 目录副本和压缩包，再导入所选内容。'],
   ['rollback', '取消迁移，回退到 V1', '保留旧数据，通过 DSH 重新安装 V1。'],
@@ -116,7 +115,6 @@ export function WelcomeMigration({ visible, next, refresh }) {
   const scripts = include.some((k) => k.startsWith('script:'))
   const selecting = mode === 'backup' || mode === 'import'
   const backupOnly = mode === 'backup' && !rows.length
-  const clearing = mode === 'clear'
   const rolling = mode === 'rollback'
   const toggle = (key, enabled) => {
     const keys = [key]
@@ -137,7 +135,7 @@ export function WelcomeMigration({ visible, next, refresh }) {
     const data = await post('/panel/v1/import', {
       action: backupOnly ? 'backup' : selecting ? 'import' : mode,
       confirm: true,
-      verify: clearing || rolling ? mode : undefined,
+      verify: rolling ? mode : undefined,
       include,
       trustScripts: scripts && verify === 'trust',
       backup: mode === 'backup',
@@ -156,20 +154,16 @@ export function WelcomeMigration({ visible, next, refresh }) {
   const title = result
     ? backupOnly
       ? '备份完成'
-      : clearing
-        ? 'V1 数据已清除'
-        : rolling
-          ? 'V1 已安装，等待重启'
-          : '迁移完成'
+      : rolling
+        ? 'V1 已安装，等待重启'
+        : '迁移完成'
     : !preview
       ? '检测 V1 数据'
       : selecting
         ? '选择迁移内容'
-        : clearing
-          ? '确认清除 V1 数据'
-          : rolling
-            ? '回退到 V1 最新正式版'
-            : '发现 V1 数据'
+        : rolling
+          ? '回退到 V1 最新正式版'
+          : '发现 V1 数据'
   return (
     <dialog
       ref={dialog}
@@ -206,8 +200,6 @@ export function WelcomeMigration({ visible, next, refresh }) {
                 <p>已完整备份 V1 文件，没有导入任何数据。请妥善保管备份。</p>
                 <code>{result.backup}</code>
               </>
-            ) : clearing ? (
-              <p>已清除 {result.cleared} 个 V1 文件。V2 设置和独立备份均已保留。</p>
             ) : rolling ? (
               <RollbackProgress task={result} />
             ) : (
@@ -270,10 +262,7 @@ export function WelcomeMigration({ visible, next, refresh }) {
                   key={key}
                   onClick={() => change(key)}
                 >
-                  <strong>
-                    {key === 'backup' && !rows.length ? '仅备份原件' : label}
-                    {key === 'clear' && <em>推荐</em>}
-                  </strong>
+                  <strong>{key === 'backup' && !rows.length ? '仅备份原件' : label}</strong>
                   <small>
                     {key === 'backup' && !rows.length
                       ? '保存独立文件夹和压缩包，不向 V2 导入。'
@@ -282,43 +271,22 @@ export function WelcomeMigration({ visible, next, refresh }) {
                 </button>
               ))}
           </>
-        ) : clearing || rolling ? (
+        ) : rolling ? (
           <>
-            {clearing ? (
-              <>
-                <div className="ab-v1-warning">
-                  这会永久删除下列 V1
-                  文件和目录，包括旧备份、聊天、人格、脚本和插件数据。无法撤销。保留
-                  V2、独立备份和其他未识别的文件。
-                </div>
-                <code>{preview.roots.join('、')}</code>
-                <label>
-                  请确认已关闭 V1，并输入「清除 V1」
-                  <input
-                    className="ab-input"
-                    value={verify}
-                    disabled={busy}
-                    onChange={(e) => setVerify(e.target.value)}
-                  />
-                </label>
-              </>
-            ) : (
-              <>
-                <p>
-                  保留两个版本的数据。通过 GitHub 镜像下载并校验最新 V1 正式版，安装后自动重载插件并打开 V1 概览。
-                </p>
-                {rollback ? <RollbackProgress task={rollback} /> : null}
-                <label>
-                  <input
-                    type="checkbox"
-                    disabled={busy}
-                    checked={!!verify}
-                    onChange={(e) => setVerify(e.target.checked ? 'yes' : '')}
-                  />{' '}
-                  确认取消迁移并安装 V1
-                </label>
-              </>
-            )}
+            <p>
+              保留两个版本的数据。通过 GitHub 镜像下载并校验最新 V1 正式版，安装后自动重载插件并打开
+              V1 概览。
+            </p>
+            {rollback ? <RollbackProgress task={rollback} /> : null}
+            <label>
+              <input
+                type="checkbox"
+                disabled={busy}
+                checked={!!verify}
+                onChange={(e) => setVerify(e.target.checked ? 'yes' : '')}
+              />{' '}
+              确认取消迁移并安装 V1
+            </label>
           </>
         ) : (
           <>
@@ -341,7 +309,8 @@ export function WelcomeMigration({ visible, next, refresh }) {
                     disabled={busy}
                     options={preview.memories.map((m) => ({
                       value: m.id,
-                      label: m.name + '（' + m.id + '）' + (m.id === preview.current ? ' · 当前' : ''),
+                      label:
+                        m.name + '（' + m.id + '）' + (m.id === preview.current ? ' · 当前' : ''),
                     }))}
                     onChange={setPersona}
                   />
@@ -426,8 +395,13 @@ export function WelcomeMigration({ visible, next, refresh }) {
       </section>
       <footer>
         {result ? (
-          rolling ? <strong>请重启 DSH，网页刷新无法切换插件版本。</strong> :
-            <Btn kind="primary" onClick={next}>进入控制台</Btn>
+          rolling ? (
+            <strong>请重启 DSH，网页刷新无法切换插件版本。</strong>
+          ) : (
+            <Btn kind="primary" onClick={next}>
+              进入控制台
+            </Btn>
+          )
         ) : (
           <>
             <Btn kind="ghost" disabled={busy} onClick={mode ? () => change('') : next}>
@@ -449,26 +423,18 @@ export function WelcomeMigration({ visible, next, refresh }) {
             ) : (
               mode && (
                 <Btn
-                  kind={clearing ? 'danger' : 'primary'}
+                  kind="primary"
                   disabled={
                     busy ||
-                    (clearing
-                      ? verify !== '清除 V1'
-                      : rolling
-                        ? !verify
-                        : backupOnly
-                          ? false
-                          : !include.length || (needBot && !botId) || (scripts && !verify))
+                    (rolling
+                      ? !verify
+                      : backupOnly
+                        ? false
+                        : !include.length || (needBot && !botId) || (scripts && !verify))
                   }
                   onClick={submit}
                 >
-                  {clearing
-                    ? '永久清除'
-                    : rolling
-                      ? '回退到 V1'
-                      : backupOnly
-                        ? '开始备份'
-                        : '开始迁移'}
+                  {rolling ? '回退到 V1' : backupOnly ? '开始备份' : '开始迁移'}
                 </Btn>
               )
             )}

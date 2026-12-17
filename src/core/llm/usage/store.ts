@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import type { Database } from 'minato'
 import { importLegacyTables } from '../../store/migrations/sqlite.ts'
 import { beijingDayKey } from './day.ts'
-import { legacyAccount } from './account.ts'
+import { legacyAccount, profileKey } from './account.ts'
 import type { UsageRow, SessionCursor } from './usage.ts'
 
 declare module 'minato' {
@@ -25,7 +25,7 @@ function records(db: Database, cycles = new Map<string, number>()) {
         const [prior] = await db.get('usage_entry', { id: row.id }, ['chat', 'account', 'cycle'])
         if (prior) {
           account = prior.account ?? legacyAccount(prior.chat)
-          if ((prior.cycle || 0) !== (cycles.get(account) || 0)) return
+          if ((prior.cycle || 0) !== (cycles.get(profileKey(account)) ?? cycles.get(account) ?? 0)) return
         }
       }
       await db.upsert('usage_entry', [
@@ -163,7 +163,7 @@ export async function openUsage(db: Database, dir: string) {
       if (!cycles.size) return rows
       return rows.filter((row) => {
         const key = row.account ?? legacyAccount(row.chat)
-        return (row.cycle || 0) === (cycles.get(key) || 0)
+        return (row.cycle || 0) === (cycles.get(profileKey(key)) ?? cycles.get(key) ?? 0)
       })
     },
     async prune(cut: number) {

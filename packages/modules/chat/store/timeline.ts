@@ -79,6 +79,7 @@ export function createTimeline({
   }
 
   const conversationVisible = (chatId, message) =>
+    !store.rejection?.(chatId)?.evidence.includes(message.id) &&
     !isBeforeMemoryReset(chatId, message.role === 'user' ? message.speakerId : '', message.at) &&
     !conversationRules().some(
       (r) =>
@@ -89,7 +90,7 @@ export function createTimeline({
         (!r.query || matchesMemoryKeyword(message.text, r.query)),
     )
 
-  const conversationArchive = (namespace = 'account:' + (logIdentity?.()?.selfId || '')) => {
+  const conversationArchive = (namespace = store.archiveNamespace?.(logIdentity?.()?.selfId) || 'account:' + (logIdentity?.()?.selfId || '')) => {
     if (closed) throw Error('Conversation timeline closed')
     if (!archives.has(namespace))
       archives.set(
@@ -99,8 +100,8 @@ export function createTimeline({
           namespace,
           store: evidence,
           visible: conversationVisible,
-          visibleKey: () =>
-            conversationRules().length + '|' + JSON.stringify(memoryCutoffs()),
+          visibleKey: (chatId) =>
+            String(store.rejection?.(chatId)?.evidence.length || 0) + '|' + conversationRules().length + '|' + JSON.stringify(memoryCutoffs()),
         }),
       )
     return archives.get(namespace)
@@ -117,7 +118,7 @@ export function createTimeline({
   const chatLog = createChatLog({
     openLog,
     forgottenAt: (row) =>
-      conversationRules().find(
+      store.excluded?.(row.chatId, row.mid) ? row.t || 1 : conversationRules().find(
         (rule) =>
           row.t <= rule.at &&
           (!rule.room || sameRoomAccount(row.chatId, rule.room)) &&

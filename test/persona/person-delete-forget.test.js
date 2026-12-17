@@ -502,7 +502,7 @@ test('真实 hub 在静默路径也记录 @ 和回复证据，QQ 好友使用同
     group_id: 777,
     self_id: Number(BOT),
     user_id: Number(uid),
-    message_id: 123,
+    message_id: Number(uid),
     sender: { user_id: Number(uid), nickname: uid },
     message: [...segments, { type: 'text', data: { text: '你好，画画吗' } }],
   })

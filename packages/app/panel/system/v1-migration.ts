@@ -4,15 +4,14 @@ import { createHash } from 'node:crypto'
 import {
   oneBotAccountId,
   oneBotModule,
-  notRainMeowOneBotModule,
 } from '../../../../src/core/config/state/onebot.ts'
 import { importCards, scanV1 } from '../../../../src/core/store/migrations/v1.ts'
 import { applyServices } from '../../../../src/core/store/migrations/v1-services.ts'
 import { importHistory } from '../../../../src/core/store/migrations/v1-history.ts'
 import {
   legacyRoot,
+  hasV1Data,
   v1Inventory,
-  clearV1,
   backupV1,
 } from '../../../../src/core/store/migrations/v1-archive.ts'
 import { copyWorks, installSupplement } from '../../../../src/core/store/migrations/v1-assets.ts'
@@ -29,6 +28,7 @@ function matchesRevision(previous: unknown, current: string, importing: boolean)
 export function registerV1Migration({
   http,
   ctx = undefined,
+  openFolder = undefined,
   prepareV1 = undefined,
   currentVersion = '',
   checkUpdate = undefined,
@@ -53,7 +53,6 @@ export function registerV1Migration({
 
     if (!bots.size) {
       bots.set(oneBotAccountId(oneBotModule, legacy), 'OneBot v11（待接入）')
-      bots.set(notRainMeowOneBotModule, 'NotRainMeow（待接入）')
     }
     return [...bots].map(([id, label]) => ({ id, label }))
   }
@@ -147,7 +146,13 @@ export function registerV1Migration({
   let running = false
   const owner = (req) => isHostOwner(ctx, req)
   const versionBusy = registerV2Install({
-    http, ctx, owner, getConfig, checkUpdate, prepareV1, currentVersion,
+    http,
+    ctx,
+    owner,
+    getConfig,
+    checkUpdate,
+    prepareV1,
+    currentVersion,
     busy: () => running || dataBusy() || hub.busy(),
   })
   function startRollback() {
@@ -157,7 +162,8 @@ export function registerV1Migration({
   }
 
   http.route('/panel/v1/rollback', async (req, res) => {
-    if (req.method === 'GET') return { ok: true, rollback: owner(req) ? versionBusy.rollback() : null }
+    if (req.method === 'GET')
+      return { ok: true, rollback: owner(req) ? versionBusy.rollback() : null }
     if (
       req.method !== 'POST' ||
       !/^application\/json(?:\s*;|$)/i.test(req.headers?.['content-type'] || '')
@@ -168,6 +174,20 @@ export function registerV1Migration({
     if (body?.confirm !== true || body.verify !== 'rollback') throw Error('请确认回退到 V1 版本。')
     if (running || versionBusy()) throw Error('正在迁移或回退，请等待本次操作结束。')
     return startRollback()
+  })
+  http.route('/panel/v1/detected', async (req) => ({
+    ok: true,
+    detected: !!ctx && owner(req) && (await hasV1Data()),
+  }))
+  http.route('/panel/v1/open-folder', async (req, res) => {
+    if (
+      req.method !== 'POST' ||
+      !/^application\/json(?:\s*;|$)/i.test(req.headers?.['content-type'] || '')
+    )
+      return http.send(res, 405, { ok: false, message: '请使用 POST JSON' })
+    if (!ctx || !owner(req)) throw Error('请使用 DSH 所有者会话打开数据目录。')
+    if (!openFolder || !(await hasV1Data())) throw Error('未检测到 V1 数据')
+    return openFolder(legacyRoot())
   })
   http.route('/panel/v1/import', async (req, res) => {
     if (
@@ -202,14 +222,11 @@ export function registerV1Migration({
             ? 'V1 待迁移内容已变化，本次未导入。请先关闭其他 V1 实例，点击「重新检测」后核对迁移内容。'
             : 'V1 文件已变化，本次未执行操作。请先关闭其他 V1 实例，再点击「重新检测」。',
         )
-      if (body.action === 'clear' || body.action === 'rollback') {
+      if (body.action === 'rollback') {
         if (!ctx) throw Error('缺少所有者身份')
         if (!inventory.count || body.verify !== body.action)
           throw Error('请再次确认操作，并等待机器人空闲')
-        if (body.action === 'rollback') return startRollback()
-        if (hub.busy()) throw Error('请再次确认操作，并等待机器人空闲')
-        await clearV1(inventory)
-        return { ok: true, cleared: inventory.count }
+        return startRollback()
       }
       if (body.action === 'backup' && inventory.count)
         return { ok: true, backup: await backupV1(inventory) }

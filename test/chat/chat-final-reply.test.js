@@ -10,7 +10,7 @@ const visible = '<message>我应该用低落的口气回一句</message><message
 for (const blocks of [[], [call]]) {
   test('只收完整的顶层消息块，工具调用数 ' + blocks.length, () => {
     const read = (text) => assistantReplyText(msg([{ type: 'text', text }, ...blocks]))
-    assert.equal(read('开头' + visible + '结尾'), visible)
+    assert.equal(read('开头' + visible + '结尾'), blocks.length ? '' : visible)
     for (const raw of [
       '白纸蓝莓',
       '<text>再见</text>',

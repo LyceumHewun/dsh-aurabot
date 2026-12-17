@@ -1,3 +1,4 @@
+import { updateFiles } from './update-files.ts'
 import React, { useEffect, useState } from '../../core/ui/react.ts'
 import { Select } from '../../core/ui/ui.ts'
 import { get, panelGet, post } from '../../core/api/api.ts'
@@ -65,6 +66,7 @@ export function ScriptMarket({ st, toast, reload, go }) {
       const result = await post('/modules/scripts/market/install', {
         id: item.id,
         sha256: item.sha256,
+        from: item.installedSha256,
       })
       toast(result.message || (result.ok ? '脚本已安装' : '脚本安装失败'), result.ok ? 'ok' : 'err')
       if (result.ok) {
@@ -92,6 +94,15 @@ export function ScriptMarket({ st, toast, reload, go }) {
     }
   }
 
+  const updates = (market?.scripts || []).filter(item => item.update && !item.modified)
+  async function updateAll() {
+    if (busy || !updates.length) return
+    try {
+      await updateFiles('/modules/scripts/market/install', updates, toast, setBusy)
+      await reload()
+      await load()
+    } finally { setBusy('') }
+  }
   const term = search.trim().toLowerCase()
   const scripts = market?.scripts || []
   const updatedAtLabel = formatMarketUpdatedAt(market?.generatedAt)
@@ -139,6 +150,9 @@ export function ScriptMarket({ st, toast, reload, go }) {
             onClick={() => load(true)}
           >
             {busy === 'load' ? '刷新中…' : '刷新市场'}
+          </button>
+          <button type="button" className="ps-button primary" disabled={Boolean(busy) || !updates.length} onClick={updateAll}>
+            {busy.startsWith('正在更新') ? busy : `一键更新（${updates.length}）`}
           </button>
         </div>
         {updatedAtLabel && <p className="ps-updated">此数据最后更新于 {updatedAtLabel}</p>}
@@ -209,6 +223,7 @@ export function ScriptMarket({ st, toast, reload, go }) {
                     <span className="ps-status">本机已有同名脚本</span>
                   ) : item.managed ? (
                     <>
+                      {item.modified && <span className="ps-status">本地已修改，已跳过更新</span>}
                       {item.update && (
                         <button
                           type="button"
@@ -269,6 +284,7 @@ export function ScriptMarket({ st, toast, reload, go }) {
                 <span className="ps-status">本机已有同名脚本</span>
               ) : preview.managed ? (
                 <>
+                  {preview.modified && <span className="ps-status">本地已修改，已跳过更新</span>}
                   {preview.update && (
                     <button
                       type="button"

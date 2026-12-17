@@ -125,6 +125,7 @@ export function mergeFromPanel(
   if (isObj(incoming?.allow)) next.allow = { ...current.allow, ...incoming.allow }
   if (Array.isArray(incoming?.owners)) next.owners = incoming.owners as AurabotConfig['owners']
   if (isObj(incoming?.commands)) next.commands = incoming.commands as AurabotConfig['commands']
+  if (isObj(incoming?.adapterRanges)) next.adapterRanges = incoming.adapterRanges as AurabotConfig['adapterRanges']
   if (isObj(incoming?.pluginFilters))
     next.pluginFilters = incoming.pluginFilters as AurabotConfig['pluginFilters']
   return normalize(next)

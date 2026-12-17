@@ -44,6 +44,7 @@ export interface PushToSessionOptions {
   speakers?: Array<string | number>
   directRequester?: unknown
   messageId?: string
+  inputIds?: string[]
   quoteIds?: string[]
   archiveMessages?: Record<string, unknown>[]
   turnNotes?: string[]
@@ -52,6 +53,7 @@ export interface PushToSessionOptions {
 }
 
 export interface RunTurnInChatOptions {
+  revisit?: { since: number; watchUserId: string; current: () => boolean }
   noTools?: boolean
   timeoutMs?: number
   userText?: string

@@ -96,6 +96,35 @@ test('同号用户在不同平台和同平台第二账号的流水分别生成�
   }
 })
 
+test('只有机器人提醒时不整理，也不把提醒里的猜测写入近期印象', async (t) => {
+  const { memory, hub, calls, state } = await setup(t)
+  const { chatId } = chat(QQ)
+  await hub.logChat(chatId, 'bot', '四点了，该拉伸了，别又躺着刷手机一下午。')
+  assert.ok((await memory.organizeMemory(chatId)).ok)
+  assert.equal(calls.length, 0)
+  assert.equal(state().shortTerm?.[chatId], undefined)
+})
+
+test('提醒后对方确认完成，私聊整理只依据对方原话并明确区分人称', async (t) => {
+  const { memory, hub, calls, answer, state } = await setup(t)
+  const { chatId } = chat(QQ)
+  const now = Date.now()
+  await hub.logChat(chatId, 'bot', '四点了，该拉伸了，别又躺着刷手机一下午。', '', { at: now - 2000 })
+  await hub.logChat(chatId, '主人', '我已经拉伸完了', QQ, { at: now - 1000 })
+  answer('对方说已经拉伸完了。')
+  assert.ok((await memory.organizeMemory(chatId)).ok)
+  assert.equal(calls.length, 1)
+  const { text, system } = calls[0]
+  assert.match(text, /主人\(10000001\)：我已经拉伸完了/)
+  assert.doesNotMatch(text, /四点了|刷手机/)
+  assert.match(system, /原话中的「我」指对方/)
+  assert.match(system, /印象中的「我」指聊天角色/)
+  assert.match(system, /只记录对方本人明确说过的/)
+  assert.match(system, /提醒、提问或猜测/)
+  assert.equal(state().shortTerm[chatId].text, '对方说已经拉伸完了。')
+  assert.match(memory.contextVia({ chatId }), /对方说已经拉伸完了/)
+})
+
 test('按需跨平台整合，使用范围只限本人私聊', async (t) => {
   const { memory, hub, calls, answer, state } = await setup(t)
   const now = Date.now()

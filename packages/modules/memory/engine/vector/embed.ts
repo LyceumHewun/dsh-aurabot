@@ -1,29 +1,53 @@
 import { buildTokenizer } from '../../../../../src/core/llm/wordpiece.ts'
 
-import { readFileSync, existsSync } from 'node:fs'
+import { readFileSync, realpathSync, statSync } from 'node:fs'
 import { join } from 'node:path'
-import { createRequire } from 'node:module'
+import { readFile } from 'node:fs/promises'
 
-const require = createRequire(import.meta.url)
+// 原生 ORT 初始化可能直接终止宿主。与消息防抖模型共用 WASM 运行时，跨热重载复用会话。
+type Ort = typeof import('onnxruntime-web/wasm')
+type Model = { ort: Ort; session: import('onnxruntime-web/wasm').InferenceSession }
+type RuntimeCache = {
+  sessions: Map<string, { stamp: string; pending: Promise<Model> }>
+}
+const key = Symbol.for('aurabot.memory.wasm.v1')
+const cache: RuntimeCache = ((globalThis as any)[key] ??= { sessions: new Map() })
+async function createSession(file: string): Promise<Model> {
+  const ort = await import('onnxruntime-web/wasm')
+  ort.env.wasm.numThreads = 1
+  const session = await ort.InferenceSession.create(await readFile(file), { executionProviders: ['wasm'] })
+  return { ort, session }
+}
+
+function modelSession(path: string) {
+  const file = realpathSync(path)
+  const { size, mtimeMs } = statSync(file)
+  const stamp = size + ':' + mtimeMs
+  const existing = cache.sessions.get(file)
+  if (existing?.stamp === stamp) return existing.pending
+  const pending = createSession(file)
+  cache.sessions.set(file, { stamp, pending })
+  pending.catch(() => {
+    if (cache.sessions.get(file)?.pending === pending) cache.sessions.delete(file)
+  })
+  return pending
+}
 
 export function createEmbedder(assetsDir) {
   let tokenizer = null
-  let session = null
-  let loading = null
+  let model: Model | undefined
   let dim = 512
   let failed = ''
 
   function probe() {
-    if (failed) return failed
     try {
-      require('onnxruntime-node')
-      return ''
+      statSync(join(assetsDir, 'model_int8.onnx'))
+      statSync(join(assetsDir, 'vocab.txt'))
+      failed = ''
     } catch (error) {
-      failed =
-        '向量运行时没装好（onnxruntime-node 装不上时联想不可用，记忆仍按关键词检索）：' +
-        error.message
-      return failed
+      failed = '向量模型文件不可用：' + error.message
     }
+    return failed
   }
 
   function tokenizerOf() {
@@ -32,37 +56,9 @@ export function createEmbedder(assetsDir) {
     return tokenizer
   }
 
-  async function load() {
-    if (session) return session
-    if (failed) throw new Error(failed)
-    if (!loading) {
-      loading = (async () => {
-        let ort
-        try {
-          ort = require('onnxruntime-node')
-        } catch (error) {
-          failed = '向量运行时没装好：' + error.message
-          throw new Error(failed)
-        }
-        const modelPath = join(assetsDir, 'model_int8.onnx')
-        if (!existsSync(modelPath)) {
-          failed = '找不到向量模型：' + modelPath
-          throw new Error(failed)
-        }
-        session = await ort.InferenceSession.create(modelPath, {
-          intraOpNumThreads: 2,
-          graphOptimizationLevel: 'all',
-        })
-        session._ort = ort
-        return session
-      })()
-    }
-    return loading
-  }
-
   async function embed(text) {
-    const s = await load()
-    const ort = s._ort
+    model ??= await modelSession(join(assetsDir, 'model_int8.onnx'))
+    const { session: s, ort } = model
     const ids = tokenizerOf()(text)
     const big = (arr) =>
       new ort.Tensor(
@@ -76,7 +72,7 @@ export function createEmbedder(assetsDir) {
       token_type_ids: big(ids.map(() => 0)),
     })
     const first = out[Object.keys(out)[0]]
-    const v = Float32Array.from(first.data)
+    const v = Float32Array.from(first.data as Float32Array)
 
     const dims = Array.isArray(first.dims) ? first.dims : []
     dim = Number(dims[dims.length - 1]) || 512

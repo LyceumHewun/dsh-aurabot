@@ -1,6 +1,11 @@
 import type { PluginContext } from '../../../../../src/types/plugin/ctx.ts'
 import { applyOneBotAdapter, createOneBotSchema, type OneBotRuntimeConfig } from './runtime.ts'
 
+import {
+  ensureNotRainMeowAccountReady,
+  releaseNotRainMeowRuntime,
+  retainNotRainMeowRuntime,
+} from './notrainmeow.ts'
 export type Config = OneBotRuntimeConfig
 
 export const kind = 'adapter'
@@ -8,10 +13,28 @@ export const reusable = true
 export const reloadOnConfig = true
 export const name = 'adapter-onebot'
 export const usage =
-  '手动连接已有 OneBot V11 服务时，填写机器人的 QQ 号和网关的**正向 WebSocket 地址**。网关设置了访问令牌时，请填写相同的令牌。支持右键复制配置以同时接入多个 QQ 号。'
+  '可以使用内置 NotRainMeow 接入本机 QQ，或通过正向 WebSocket 连接外置 OneBot。切换方式或更换账号沿用本实例档案。新建或复制实例可使用独立人格和频道范围。'
 export const config = createOneBotSchema()
 
 export function apply(ctx: PluginContext, config: Config) {
+  if (config.connectionMode === 'notrainmeow') {
+    const { selfId, expandForwards, imageTransport } = config
+    if (!selfId?.trim()) throw Error('请填写本机 QQ 号')
+    // 仅向托管连接提供公共设置，保留但绝不使用外置网关的令牌和地址。
+    return applyOneBotAdapter(ctx, { selfId, expandForwards, imageTransport }, {
+      adapterName: name,
+      mode: 'notrainmeow',
+      onAcquire: (pluginCtx) => retainNotRainMeowRuntime(pluginCtx.instanceId),
+      onRelease: (pluginCtx) => releaseNotRainMeowRuntime(pluginCtx.instanceId),
+      prepare: (pluginCtx, activeConfig, signal) =>
+        ensureNotRainMeowAccountReady({
+          selfId: activeConfig.selfId,
+          signal,
+          log: pluginCtx.logger,
+          getGithubOptions: () => pluginCtx.root.config.github,
+        }),
+    })
+  }
   return applyOneBotAdapter(ctx, config, {
     adapterName: name,
     mode: 'external',

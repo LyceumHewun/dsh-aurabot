@@ -9,6 +9,7 @@ import {
   realpathSync,
   renameSync,
   rmSync,
+  rmdirSync,
 } from 'node:fs'
 import { dirname, join, relative } from 'node:path'
 
@@ -37,10 +38,8 @@ export function importPreviousV2(root: string) {
   )
     return
 
-  if (existing) {
-    if (readdirSync(root).length) throw Error('发现未初始化的 v2 目录，请先备份并移出：' + root)
-    return
-  }
+  if (existing && readdirSync(root).length)
+    throw Error('发现未初始化的 v2 目录，请先备份并移出：' + root)
   const stage = mkdtempSync(join(parent, '.v2-import-'))
   const snapshots = new Map<string, string>()
   const stamp = (info: ReturnType<typeof lstatSync>) =>
@@ -72,10 +71,21 @@ export function importPreviousV2(root: string) {
       if (before !== stamp(lstatSync(path)))
         throw Error('迁移期间旧版数据发生变化，请停止旧实例后重试：' + path)
     }
+    // Windows 不能直接替换目录。所有源文件核验完成后，只移除最初看到的空目录。
+    let removed = false
     try {
+      if (existing) {
+        const current = lstatSync(root)
+        if (!current.isDirectory() || current.dev !== existing.dev || current.ino !== existing.ino)
+          throw Error('迁移期间 v2 目录被替换：' + root)
+        rmdirSync(root)
+        removed = true
+      }
       renameSync(stage, root)
     } catch (error) {
-      if (!existsSync(join(root, 'config', '.layout-v2'))) throw error
+      const target = lstatSync(root, { throwIfNoEntry: false })
+      if (removed && !target) mkdirSync(root, { mode: existing?.mode })
+      if (!target?.isDirectory() || !existsSync(join(root, 'config', '.layout-v2'))) throw error
     }
   } finally {
     rmSync(stage, { recursive: true, force: true })

@@ -37,7 +37,6 @@ export async function bundleAdapters(root, output) {
   const alias = { 'silk-wasm': join(silk, 'lib/index.mjs') }
   for (const folder of [
     'qq/onebot-v11',
-    'qq/onebot-notrainmeow',
     'qq/qq-official',
     'satori',
     'telegram',

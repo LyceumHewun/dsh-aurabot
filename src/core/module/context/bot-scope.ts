@@ -60,6 +60,10 @@ function safeSegment(value: string): string {
   )
 }
 
+export function botDataSegments(platform: string, botId: string) {
+  return ['bots', safeSegment(platform), safeSegment(botId)]
+}
+
 export function createBotScopeManager(options: {
   pluginId: string
   native: RuntimeContext
@@ -109,7 +113,7 @@ export function createBotScopeManager(options: {
       .platform(target.platform)
       .intersect(
         (session: any) =>
-          !session?.bot || session.bot.id === target.botId || session.selfId === target.botId,
+          !session?.bot || session.bot.id === target.botId,
       )
     const fork = isolated.plugin(() => {})
     const baseChildCtx = options.scopedView(fork.ctx)
@@ -131,12 +135,7 @@ export function createBotScopeManager(options: {
     })
 
     function scopeDataDir(...parts: string[]): string {
-      const dir = options.dataDir(
-        'bots',
-        safeSegment(target.platform),
-        safeSegment(target.botId),
-        ...parts,
-      )
+      const dir = options.dataDir(...botDataSegments(target.platform, target.botId), ...parts)
       mkdirSync(dir, { recursive: true })
       return dir
     }
@@ -260,7 +259,7 @@ export function createBotScopeManager(options: {
       )
       const hitScope = Boolean(
         matcher.matchesScope &&
-          matcher.matchesScope({ platform: entry.platform, botId: entry.botId }),
+        matcher.matchesScope({ platform: entry.platform, botId: entry.botId }),
       )
       if (hitInstance || hitScope) entry.dispose()
     }

@@ -77,6 +77,7 @@ function fixture(name) {
   const bytes = zip({
     'package.json': JSON.stringify(pkg),
     'lib/index.js': 'export function apply() {}',
+    'local.txt': '原文件',
   })
   const entry = {
     id,
@@ -155,14 +156,16 @@ test('发行包安装、启动回滚和卸载保留原文件', async () => {
   assert.equal(deps.getConfig().modules[id].enabled, false)
   assert.equal(market.progress(), null)
   assert(calls.includes('start'))
-  writeFileSync(join(target, 'local.txt'), '保留')
   fail('启动失败')
   assert.match((await market.install(id)).message, /启动失败/)
-  assert.equal(readFileSync(join(target, 'local.txt'), 'utf8'), '保留')
+  assert.equal(readFileSync(join(target, 'local.txt'), 'utf8'), '原文件')
   fail('')
   entry.artifact.sha256 = '0'.repeat(64)
   assert.match((await market.install(id)).message, /校验/)
   assert.equal(market.source(id).version, entry.version)
+  writeFileSync(join(target, 'local.txt'), '保留')
+  assert.match((await market.install(id)).message, /本地已修改/)
+  assert.equal((await market.list()).list[0].update, false)
   const removed = await market.remove(id)
   assert.equal(removed.ok, true)
   assert.equal(readFileSync(join(root, removed.archive, 'local.txt'), 'utf8'), '保留')
@@ -176,7 +179,6 @@ test('批量更新仅执行已确认的升级，单项失败回滚后继续', as
     assert.equal((await market.install(id)).ok, true)
     const file = join(target, '.aurabot-source.json')
     writeFileSync(file, JSON.stringify({ ...market.source(id), version: from }))
-    writeFileSync(join(target, 'local.txt'), '原文件')
   }
   let reads = 0
   const market = createCommunity({
@@ -371,4 +373,39 @@ test('默认市场源并发竞速 GitHub Raw、Pages 与 5 个镜像，自动排
     '应并发请求 Apifox 镜像',
   )
   assert.ok(aborted.length > 0, '胜出后应自动取消其余在途请求')
+})
+
+test('市场按已安装清单的服务声明判断依赖，并指向实际提供方',async () => {
+  const {index,entry,market,deps} = fixture('consumer')
+  const provider = fixture('service-provider')
+  entry.requires = ['bilibili']
+  index.entries.push({...provider.entry, displayName:'网上冲浪',provides:['bilibili']})
+  const status = async () => (await market.list({force:true})).list[0].blocked
+  assert.match(await status(),/网上冲浪/)
+  await provider.market.install(provider.id)
+  deps.mods.status = provider.deps.mods.status
+  assert.match(await status(),/网上冲浪/)
+  const path = join(provider.target,'package.json')
+  const pkg = JSON.parse(readFileSync(path,'utf8'))
+  pkg.aurabot.provides = ['bilibili']
+  writeFileSync(path,JSON.stringify(pkg))
+  assert.equal(await status(),'')
+})
+
+test('旧插件先以原压缩包校验解压内容，同版本新包也可更新，本地改动优先保护',async () => {
+  const {market, id, target, entry} = fixture('old-digest')
+  assert.equal((await market.install(id)).ok,true)
+  const {localSha256,...legacy} = market.source(id)
+  const file = join(target,'.aurabot-source.json')
+  writeFileSync(file, JSON.stringify(legacy))
+  assert.equal((await market.list()).list[0].modified,false)
+  assert.equal(market.source(id).localSha256,localSha256)
+  entry.artifact.sha256='a'.repeat(64)
+  assert.equal((await market.list({force:true})).list[0].update,true)
+  writeFileSync(join(target,'lib','index.js'),'// 修改过')
+  const info = (await market.list()).list[0]
+  assert.equal(info.update,false)
+  assert.equal(info.modified,true)
+  assert.equal((await market.updateMany([{id,from:entry.version,to:entry.version,sha256:entry.artifact.sha256}])).ok,false)
+  assert.equal(readFileSync(join(target,'lib','index.js'),'utf8'),'// 修改过')
 })

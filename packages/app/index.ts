@@ -62,18 +62,14 @@ import {
 } from '../../src/core/config/workspace.ts'
 import { createPersonaMemoryRuntime } from './runtime/persona-memory.ts'
 import { realWorkspace } from '../../src/core/runtime/workspace-move.ts'
-import {
-  canUseHostTools,
-  checkAllowed,
-  isHostTool,
-} from '../../src/chat/policy/rules/access.ts'
-import { fullHost, permits } from '../../src/core/config/permissions.ts'
+import { checkAllowed } from '../../src/chat/policy/rules/access.ts'
 import { canDelegate, commandKey } from '../../src/chat/policy/rules/delegation.ts'
 import { localMediaServices } from '../../src/local/services.ts'
 import { createLocal } from '../../src/local/index.ts'
 
 import { createSendEvents } from '../../src/core/bot/send-events.ts'
 import { roomOf } from '../../src/core/bot/room.ts'
+import { childGuard, mainTool } from '../modules/chat/subagent/policy.ts'
 import { listHostModels } from '../../src/core/llm/catalog.ts'
 import { credentialFailure, resetModelAvailability } from '../../src/core/llm/availability.ts'
 import { defaultModel, type AskModelOptions } from '../../src/core/llm/index.ts'
@@ -320,10 +316,7 @@ function startAuraBot(ctx) {
   }
   secrets()
   seedPersonas(true)
-  initUsage(
-    () => mods?.services.get('database') ?? null,
-    (platform, id) => botRegistry.get(id, platform)?.selfId || '',
-  )
+  initUsage(() => mods?.services.get('database') ?? null)
 
   const variable = (n, fn) =>
     onRunning(
@@ -765,7 +758,7 @@ function startAuraBot(ctx) {
     deliver: (chatId, text) => hub.sendText(chatId, text),
     chatOfSession: (sessionId) => {
       try {
-        return hub.chatOfSession?.(sessionId) || ''
+        return childGuard(sessionId)?.chatId || hub.chatOfSession?.(sessionId) || ''
       } catch (error) {
         return ''
       }
@@ -773,7 +766,7 @@ function startAuraBot(ctx) {
 
     isOwnedSession: safeOwnedSession(
       typeof hub?.isOwnedSession === 'function'
-        ? (sessionId) => hub.isOwnedSession(sessionId)
+        ? (sessionId) => Boolean(childGuard(sessionId)) || hub.isOwnedSession(sessionId)
         : null,
     ),
   })
@@ -799,48 +792,27 @@ function startAuraBot(ctx) {
       } catch (error) {}
     }
   }, 'aurabot: QQ 审批')
+  onRunning(() => ctx.on('agent/pre-step', ({ agent }, next) => {
+    const child = childGuard(agent.session?.id ?? agent.id)
+    if (child && !child.prepare(agent)) return { kind: 'reject' }
+    return next()
+  }), 'aurabot: 委派任务权限')
   onRunning(() => {
     let off = null
     try {
       off = ctx.on('tools/pre-execute', (exec, next) => {
         const sid = exec.agent?.session?.id
-        const room = sid && roomOf(hub.chatOfSession?.(sid))
-        if (room) {
-          const cfg = getConfig()
-          const owner = hub.turnSendersAllOwner?.(sid)
-          const rank = hub.turnAuthority?.(sid) || (owner ? 5 : 0)
-          const peerRank =
-            room.kind === 'private'
-              ? directory.level({
-                  platform: room.platform,
-                  botId: room.botId,
-                  kind: 'user',
-                  id: room.id,
-                })
-              : undefined
-          const host = canUseHostTools(cfg, {
-            kind: room.kind,
-            groupId: room.id,
-            userId: room.kind === 'private' ? room.id : undefined,
-            platform: room.platform,
-            botId: room.botId,
-            rank,
-            peerRank,
-            senders: hub.turnSenders?.(sid),
-          })
-          const toolName = String(exec.name || '')
-          if (!host && isHostTool(toolName))
-            return {
-              kind: 'deny',
-              reason: '本轮发言者没有本机工具权限（仅限主人及 4 级以上管理员）。',
-            }
-          if (
-            toolName === 'web_search' &&
-            (!permits(cfg, rank, 'web') ||
-              (owner && room.kind === 'private' && cfg.ownerLevel === 'chat'))
-          )
-            return { kind: 'deny', reason: '本轮发言者没有网页搜索权限。' }
+        const child = childGuard(sid)
+        if (child) {
+          if (!child.allow(exec.name)) return { kind: 'deny', reason: '子任务已结束或没有此操作的授权。' }
+          return dangerGuard.preExecute(exec, async () =>
+            childGuard(sid) === child && child.allow(exec.name)
+              ? next()
+              : { kind: 'deny', reason: '任务或权限已变更。' })
         }
+        const room = sid && roomOf(hub.chatOfSession?.(sid))
+        if (room && !mainTool(exec.name))
+          return { kind: 'deny', reason: '请使用 aura-tool-task 委派给独立子会话。' }
         return dangerGuard.preExecute(exec, next)
       })
     } catch (error) {
@@ -1339,6 +1311,7 @@ function startAuraBot(ctx) {
     })
   }
   versionBusy = registerV1Migration({
+    openFolder,
     currentVersion: VERSION,
     checkUpdate,
     dataBusy,

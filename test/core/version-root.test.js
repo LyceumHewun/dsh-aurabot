@@ -1,3 +1,6 @@
+import fs from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
+import { importPreviousV2 } from '../../src/core/store/import-version.ts'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
@@ -48,51 +51,95 @@ test('v1 可独立回退，首次启动和重置均只写入 v2', (t) => {
   assert.equal(readFileSync(join(base, 'config.json'), 'utf8'), '{"owner":"v1"}')
   assert.equal(existsSync(dataDir('sandbox-record')), false)
 })
-test('首个取路径调用独立复制旧 v2 配置和数据库，断开写入后不再重新导入', (t) => {
-  const base = fixture(t)
-  process.env.AURABOT_DATA_DIR = base
-  for (const name of ['config', 'data/framework', 'logs', 'mappings'])
-    mkdirSync(join(base, name), { recursive: true })
-  writeFileSync(join(base, 'config/.layout-v2'), '2\n')
-  writeFileSync(join(base, 'config/global.json'), '{"enabled":true}')
-  writeFileSync(join(base, 'data/framework/dev-build.pid'), '123')
-  writeFileSync(join(base, 'mappings/owned-sessions.jsonl'), 'history')
-  const pluginHome = join(base, 'data/homes/example')
-  const pluginData = join(base, 'data/plugins/@local/example')
-  for (const dir of [pluginHome, pluginData]) mkdirSync(dir, { recursive: true })
-  symlinkSync(
-    pluginData,
-    join(pluginHome, 'data'),
-    process.platform === 'win32' ? 'junction' : 'dir',
-  )
-  writeFileSync(join(pluginData, 'record'), 'from old v2')
-  const old = new DatabaseSync(join(base, 'data/framework/example.sqlite'))
-  let fresh
-  try {
-    old.exec(
-      "PRAGMA journal_mode=WAL; CREATE TABLE sample (label TEXT); INSERT INTO sample VALUES ('before')",
+for (const prebuilt of [false, true])
+  test('独立复制旧 v2 配置和数据库，断开写入后不再重新导入，预建目录=' + prebuilt, (t) => {
+    const base = fixture(t)
+    if (prebuilt) mkdirSync(join(base, 'v2'))
+    process.env.AURABOT_DATA_DIR = base
+    for (const name of ['config', 'data/framework', 'logs', 'mappings'])
+      mkdirSync(join(base, name), { recursive: true })
+    writeFileSync(join(base, 'config/.layout-v2'), '2\n')
+    writeFileSync(join(base, 'config/global.json'), '{"enabled":true}')
+    writeFileSync(join(base, 'data/framework/dev-build.pid'), '123')
+    writeFileSync(join(base, 'mappings/owned-sessions.jsonl'), 'history')
+    const pluginHome = join(base, 'data/homes/example')
+    const pluginData = join(base, 'data/plugins/@local/example')
+    for (const dir of [pluginHome, pluginData]) mkdirSync(dir, { recursive: true })
+    symlinkSync(
+      pluginData,
+      join(pluginHome, 'data'),
+      process.platform === 'win32' ? 'junction' : 'dir',
     )
-    fresh = new DatabaseSync(dataDir('example.sqlite'), { open: true })
-    assert.equal(fresh.prepare('SELECT label FROM sample').get().label, 'before')
+    writeFileSync(join(pluginData, 'record'), 'from old v2')
+    const old = new DatabaseSync(join(base, 'data/framework/example.sqlite'))
+    let fresh
+    try {
+      old.exec(
+        "PRAGMA journal_mode=WAL; CREATE TABLE sample (label TEXT); INSERT INTO sample VALUES ('before')",
+      )
+      fresh = new DatabaseSync(dataDir('example.sqlite'), { open: true })
+      assert.equal(fresh.prepare('SELECT label FROM sample').get().label, 'before')
+      prepareStorage()
+      fresh.exec("UPDATE sample SET label='after'")
+      assert.equal(old.prepare('SELECT label FROM sample').get().label, 'before')
+    } finally {
+      fresh?.close()
+      old.close()
+    }
+    assert.equal(
+      readFileSync(join(storageRoot(), 'data/plugins/@local/example/record'), 'utf8'),
+      'from old v2',
+    )
+    assert.equal(existsSync(join(storageRoot(), 'data/homes/example/data')), false)
+    assert.equal(readFileSync(join(pluginHome, 'data/record'), 'utf8'), 'from old v2')
+    assert.equal(existsSync(dataDir('dev-build.pid')), false)
+    assert.equal(readFileSync(dataDir('owned-sessions.jsonl'), 'utf8'), 'history')
+    rmSync(dataDir('owned-sessions.jsonl'))
     prepareStorage()
-    fresh.exec("UPDATE sample SET label='after'")
-    assert.equal(old.prepare('SELECT label FROM sample').get().label, 'before')
-  } finally {
-    fresh?.close()
-    old.close()
-  }
-  assert.equal(
-    readFileSync(join(storageRoot(), 'data/plugins/@local/example/record'), 'utf8'),
-    'from old v2',
-  )
-  assert.equal(existsSync(join(storageRoot(), 'data/homes/example/data')), false)
-  assert.equal(readFileSync(join(pluginHome, 'data/record'), 'utf8'), 'from old v2')
-  assert.equal(existsSync(dataDir('dev-build.pid')), false)
-  assert.equal(readFileSync(dataDir('owned-sessions.jsonl'), 'utf8'), 'history')
-  rmSync(dataDir('owned-sessions.jsonl'))
-  prepareStorage()
-  assert.equal(existsSync(dataDir('owned-sessions.jsonl')), false)
-  assert.equal(readFileSync(join(base, 'mappings/owned-sessions.jsonl'), 'utf8'), 'history')
-  process.env.AURABOT_DATA_DIR = join(base, 'v2')
-  assert.equal(storageRoot(), join(base, 'v2'))
-})
+    assert.equal(existsSync(dataDir('owned-sessions.jsonl')), false)
+    assert.equal(readFileSync(join(base, 'mappings/owned-sessions.jsonl'), 'utf8'), 'history')
+    process.env.AURABOT_DATA_DIR = join(base, 'v2')
+    assert.equal(storageRoot(), join(base, 'v2'))
+  })
+
+for (const fault of ['none', 'nonempty', 'copy', 'race'])
+  test('预建空目录迁移保护 ' + fault, (t) => {
+    const base = fixture(t)
+    const dir = join(base, 'v2')
+    mkdirSync(dir)
+    mkdirSync(join(base, 'config'))
+    const config = '{"legacy":true}'
+    writeFileSync(join(base, 'config/.layout-v2'), '2')
+    writeFileSync(join(base, 'config/global.json'), config)
+    const sentinel = join(dir, 'new')
+    if (fault === 'nonempty') writeFileSync(sentinel, '新数据')
+    if (fault === 'copy' || fault === 'race') {
+      const copy = fs.copyFileSync
+      const mock = t.mock.method(fs, 'copyFileSync', (...args) => {
+        if (fault === 'copy') throw Error('copy failed')
+        writeFileSync(sentinel, '新数据')
+        return copy(...args)
+      })
+      syncBuiltinESMExports()
+      try {
+        assert.throws(() => importPreviousV2(dir))
+      } finally {
+        mock.mock.restore()
+        syncBuiltinESMExports()
+      }
+      if (fault === 'copy') assert.deepEqual(readdirSync(dir), [])
+    }
+    if (fault === 'nonempty' || fault === 'race') {
+      assert.throws(() => importPreviousV2(dir), /未初始化/)
+      assert.equal(readFileSync(sentinel, 'utf8'), '新数据')
+    } else {
+      prepareStorage()
+      const file = join(dir, 'config/global.json')
+      assert.equal(readFileSync(file, 'utf8'), config)
+      writeFileSync(file, '{}')
+      importPreviousV2(dir)
+      assert.equal(readFileSync(file, 'utf8'), '{}')
+    }
+    assert.equal(readFileSync(join(base, 'config/global.json'), 'utf8'), config)
+    assert.ok(!readdirSync(base).some((name) => name.startsWith('.v2-import-')))
+  })

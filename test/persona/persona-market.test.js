@@ -100,14 +100,30 @@ test('从市场预览、下载新卡，立即列出并切换，同时保留本�
   assert.equal(cfg.persona.current, 'dafeiyu')
   assert.equal((await call('/persona/use', { id })).ok, true)
   assert.equal(currentPersonaText(cfg.persona.current), '你喜欢看海。')
+  const release = async text => {
+    file = text
+    card.sha256 = createHash('sha256').update(file).digest('hex')
+    card.size = Buffer.byteLength(file)
+    return (await call('/persona/market', {force:'1'})).cards[0]
+  }
+  const update = await release(raw.replace('看海', '听风'))
+  assert.equal(update.update, true)
+  assert.equal((await call('/persona/market/install', { ...card, from: update.installedSha256 })).ok, true)
+  assert.equal(currentPersonaText(id), '你喜欢听风。')
+  assert.equal((await call('/persona/market')).cards[0].update, false)
+  const pending = await release(raw)
+  assert.equal(pending.update, true)
   savePersona(id, { name: '海风', body: '本机修改' })
+  assert.equal((await call('/persona/market/install', { ...card, from: pending.installedSha256 })).ok,false)
   const downloads = await Promise.all([
     call('/persona/market/install', card),
     call('/persona/market/install', card),
   ])
-  assert.ok(downloads.every((result) => result.ok))
-  assert.deepEqual(downloads.map((result) => result.id).sort(), [id + '-2', id + '-3'])
-  for (const result of downloads) assert.equal(readPersona(result.id).raw, raw)
+  assert.ok(downloads.every(result => !result.ok))
+  assert.equal(readPersona(id + '-2'), null)
+  const local = (await call('/persona/market')).cards[0]
+  assert.equal(local.modified, true)
+  assert.equal(local.update, false)
   assert.equal(cfg.persona.current, id)
   assert.equal(readPersona(id).description, '沿海旅行者')
   assert.equal(currentPersonaText(id), '本机修改')

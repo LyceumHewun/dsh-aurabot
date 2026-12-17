@@ -275,6 +275,7 @@ export function createGroupPromptBuilder(deps: GroupPromptDeps) {
       images,
       turnNotes,
       archiveMessages,
+      freshIds: fresh.map(x => x.mid).filter(validId),
       freshCount: fresh.length,
     }
   }

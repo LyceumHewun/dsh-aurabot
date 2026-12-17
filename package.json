@@ -1,6 +1,6 @@
 {
   "name": "dsh-aurabot-qq",
-  "version": "2.0.0-beta.46",
+  "version": "2.0.0-beta.48",
   "description": "基于 DeepSeek Harness 的跨平台 AI 伙伴框架，提供 TypeScript 插件、平台适配器与人格和记忆服务",
   "license": "MIT",
   "private": true,
@@ -69,9 +69,6 @@
     "LICENSE",
     "data/README_EN.md"
   ],
-  "optionalDependencies": {
-    "onnxruntime-node": "^1.20.0"
-  },
   "repository": {
     "type": "git",
     "url": "https://github.com/aureth-labs/dsh-aurabot.git"

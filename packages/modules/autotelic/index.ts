@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { registerRevisits } from './revisit.ts'
 import { careSuggestion } from './impl/plan/upcoming.ts'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { readFile as readFileP, writeFile as writeFileP } from 'node:fs/promises'
@@ -28,7 +29,7 @@ import { personaDataDir, personaNow, currentPersonaText } from '../../../src/per
 
 export const name = '自主计划'
 export const usage =
-  '设置计划检查和安静时段后，可手动运行一次，再查看计划与复盘记录。需要执行 Python 脚本时，请先在 **Python** 服务页确认解释器可用。'
+  '聊天时可安排一次延时回看，例如“15 分钟后看看他回来了没”。到点先查看本会话的最新消息，再决定是否接话。每个会话同时只保留一次回看。设置计划检查和安静时段后，可手动运行一次，再查看计划与复盘记录。需要执行 Python 脚本时，请先在 **Python** 服务页确认解释器可用。'
 
 export const version = '0.5.0'
 
@@ -43,6 +44,7 @@ export { config } from './config.ts'
 
 import { registerRoutes } from './routes.ts'
 export function apply(ctx, config) {
+  registerRevisits(ctx)
   ctx.provide('upcoming-care', { suggest: careSuggestion })
   const auditDir = () => ctx.dataDir('audit')
   const audit = () => ctx.get('autotelic-audit')

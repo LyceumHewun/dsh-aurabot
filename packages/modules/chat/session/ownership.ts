@@ -25,6 +25,17 @@ export function sameLogin(left: SessionAccount | null, right: SessionAccount) {
   )
 }
 
+// 持久映射随实例走。进行中的工具授权、连接和发送仍须校验真实登录身份。
+export function instanceProfile(botId: string) {
+  return /@[0-9a-f-]{36}$/.test(botId) || /^adapter-(?:onebot|qq-onebot-v11)(?:@|$)/.test(botId)
+}
+
+export function sameProfile(left: SessionAccount | null, right: SessionAccount) {
+  return instanceProfile(right.botId)
+    ? left?.platform === right.platform && left.botId === right.botId
+    : sameLogin(left, right)
+}
+
 export function mappedIds(entry): string[] {
   return [
     ...new Set(
@@ -42,7 +53,7 @@ export function rememberSessions(state, chatId: string, entry) {
     state.bindings ??= {}
     const key = sessionKey(sessionId)
     const saved = state.bindings[key]
-    if (!saved || (!saved.selfId && owner.selfId && sameLogin(saved, owner))) {
+    if (!saved || (saved.chatId === chatId && owner.selfId && sameProfile(saved, owner))) {
       state.bindings[key] = { ...owner, sessionId, chatId }
     }
   }

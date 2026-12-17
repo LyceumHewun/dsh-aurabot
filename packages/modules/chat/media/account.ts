@@ -35,6 +35,14 @@ function openMedia(selfId: string, log: Log, base: string[]) {
     files,
     quotes,
     signal: lifetime.signal,
+    discard(chatId: string, ids: Set<string>) {
+      images.discard(chatId, ids)
+      stickers.clear(chatId, ids)
+      const kept = files.get(chatId)?.filter(f => f.messageId && !ids.has(String(f.messageId)))
+      if (kept?.length) files.set(chatId, kept)
+      else files.delete(chatId)
+      for (const id of ids) quotes.delete(chatId + '|' + id)
+    },
     clear(chatId: string) {
       images.clear(chatId)
       stickers.clear(chatId)

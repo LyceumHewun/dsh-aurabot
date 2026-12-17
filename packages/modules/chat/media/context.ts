@@ -26,7 +26,7 @@ export function createMessageMedia({
   const recentMediaOf = (chatId, userId?) =>
     currentMedia()
       ?.images.get(chatId, userId)
-      .filter((item) => !isBeforeMemoryReset(chatId, item.userId, item.at)) ?? []
+      .filter((item) => !store.excluded?.(chatId, item.messageId) && !isBeforeMemoryReset(chatId, item.userId, item.at)) ?? []
 
   const { imagesOf, animatedNote } = createImageReader({
     bot,
@@ -52,6 +52,7 @@ export function createMessageMedia({
     selfId: () => activity.selfId,
     faceName: faces.nameOf,
     historyVisible,
+    excluded: store.excluded,
     imagesOf,
     quoteSource,
   })

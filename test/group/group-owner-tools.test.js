@@ -87,7 +87,7 @@ test('levelFor：开了本机工具的群给 group-full，其余群仍旧 social
 test('presetFor：group-full 走专用 preset，不能落到 private', () => {
   assert.equal(presetFor('group-full', normalize({})), 'aurabot-group-owner')
   assert.equal(presetFor('social', normalize({})), 'aurabot-social')
-  assert.equal(presetFor('full', normalize({ longTasks: false })), 'aurabot-private')
+  assert.equal(presetFor('full', normalize({ longTasks: false })), 'aurabot-private-long')
   assert.equal(presetFor('full', normalize({ longTasks: true })), 'aurabot-private-long')
 })
 
@@ -109,11 +109,11 @@ test('配置归一化：默认仅管理员，非法值回落 off，群号列表�
   )
 })
 
-test('人格：group-owner 承认手里有工具，social 仍然明说没有', () => {
+test('人格：group-owner 按授权派活，social 仍然明说没有', () => {
   const base = normalize({ owners: [{ platform: 'qq', userId: '10001' }], ownerName: '主人' })
   const groupOwner = rulesText('group-owner', base)
-  assert.ok(groupOwner.includes('确实有命令和文件工具'), 'group-owner 应当承认有工具')
-  assert.ok(groupOwner.includes('工具会被收走'), 'group-owner 要说明没让动手时工具会消失')
+  assert.match(groupOwner, /只能通过 aura-tool-task 委派/)
+  assert.match(groupOwner, /按发起人的实际授权/)
   assert.ok(groupOwner.includes('别把命令输出'), 'group-owner 要有群可见的收敛提示')
   assert.ok(!groupOwner.includes('你不能跑命令'), 'group-owner 不能再说自己没有工具')
   const social = rulesText('social', base)
@@ -139,7 +139,7 @@ test('接线契约：preset、人格变量、闸门、面板开关都在', () =>
     hub.includes('applyGroupGate(key, turnSendersAllOwner(sessionId, st))'),
     'pushToSession 保留调用兼容',
   )
-  assert.ok(!hub.includes('restrict({ allow })'), '不再通过动态 restrict 收放工具而打碎前缀缓存')
+  assert.ok(!hub.includes('GROUP_GUEST_SAFE'), '不再通过动态 GROUP_GUEST_SAFE 收放工具而打碎前缀缓存')
 
   const dangerous = [
     'bash',
@@ -200,7 +200,7 @@ test('sessionPresetFor 与 canUseHostTools：所有非 chat 会话静态挂全�
   assert.equal(sessionPresetFor('social', base, { kind: 'private' }), 'aurabot-group-owner')
   assert.equal(sessionPresetFor('social', { ...base, longTasks: true }, { kind: 'private' }), 'aurabot-group-owner')
   assert.equal(sessionPresetFor('social', base, { kind: 'group' }), 'aurabot-group-owner')
-  assert.equal(sessionPresetFor('full', base, { kind: 'private' }), 'aurabot-private')
+  assert.equal(sessionPresetFor('full', base, { kind: 'private' }), 'aurabot-private-long')
   assert.equal(sessionPresetFor('social', { ...base, ownerLevel: 'chat' }, { kind: 'group' }), 'aurabot-social')
 
   // 群聊 ownerTools='owner' 或 'members'：4 级管理员与 5 级主人可用，1~3 级拦截
@@ -291,7 +291,7 @@ test('闸门静态化：群里非主人说话也不再动态收走工具 schema�
   })
   const agent = fake.agents.get([...fake.agents.keys()].pop())
   assert.ok(agent, '群会话没建起来')
-  assert.equal(agent.guestLocked, 0, '不再动态收走 tools[]，由 tools/pre-execute 执行期拦截')
+  assert.equal(agent.guestLocked, 1, '主会话静态限制为委派工具，不随说话人动态开关')
 
   const sid = [...fake.agents.keys()].pop()
   hub.simulateTurn(sid, [OWNER])
@@ -300,4 +300,63 @@ test('闸门静态化：群里非主人说话也不再动态收走工具 schema�
   assert.equal(hub.turnSendersAllOwner(sid), false, '掺了别人时识别为非全主人')
   hub.simulateTurn(sid, [OTHER])
   assert.equal(hub.turnSendersAllOwner(sid), false, '只有别人时识别为非全主人')
+})
+
+test('工具闸：新会话主从静态委派限制不随首轮说话人二次加锁', async () => {
+  const { mkdtempSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  process.env.AURABOT_WORKSPACE = mkdtempSync(join(tmpdir(), 'aurabot-group-tools-first-'))
+  const { createFakeDsh } = await import('../helpers/fake-dsh.js')
+  const { createHub } = await import('../helpers/hub.js')
+
+  const OWNER = '10001'
+  const OTHER = '30003'
+  const G = '100200300'
+  const cfg = normalize({
+    owners: [{ platform: 'qq', userId: String(OWNER) }],
+    allow: { groups: [G] },
+    longTasks: false,
+    group: { ownerTools: 'owner' },
+  })
+  const chat = {
+    kind: 'group',
+    chatId: `group:${G}#qq/adapter-onebot`,
+    groupId: G,
+    userId: OWNER,
+    nickname: '主人',
+  }
+  const build = () => {
+    const fake = createFakeDsh({ brain: () => '好' })
+    const log = { info() {}, warn() {}, debug() {}, error() {} }
+    const hub = createHub({
+      dsh: fake.ctx,
+      getConfig: () => cfg,
+      log,
+      onebot: { call: async () => ({}) },
+      buildTools: () => [],
+    })
+    return { fake, hub }
+  }
+
+  const first = build()
+  await first.hub.pushToSession(chat, [{ type: 'text', text: 'pwd' }], OWNER, { queryText: 'pwd' })
+  assert.equal(
+    first.fake.agents.get([...first.fake.agents.keys()].pop())?.guestLocked,
+    1,
+    '主会话始终限制原生工具',
+  )
+
+  const second = build()
+  await second.hub.pushToSession(
+    { ...chat, userId: OTHER, nickname: '路人' },
+    [{ type: 'text', text: 'pwd' }],
+    OTHER,
+    { queryText: 'pwd' },
+  )
+  assert.equal(
+    second.fake.agents.get([...second.fake.agents.keys()].pop())?.guestLocked,
+    1,
+    '陌生人首轮同样保持静态限制，不再二次叠加 restrictGuest',
+  )
 })

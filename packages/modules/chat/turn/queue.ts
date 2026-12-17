@@ -169,7 +169,9 @@ export function createTurnQueue({
       if (privateIds.size > 1024) privateIds.delete(privateIds.keys().next().value!)
     }
     const origin = activeBatches.get(active)
-    const preempt = active?.sceneMode === 'interject' && mode === 'must' && !extra.recall
+    const dispatching = active?.sent || active?.sending
+    const preempt =
+      !dispatching && active?.sceneMode === 'interject' && mode === 'must' && !extra.recall
     if (preempt) {
       active.blocked = active.toolsBlocked = true
       active.delivery?.abort()
@@ -215,10 +217,10 @@ export function createTurnQueue({
       !active.steering &&
       !active.steerId &&
       !active.usedTool &&
-      !active.sent &&
+      !dispatching &&
       running.has(id)
     const withinWindow =
-      related && !chain.appended && !active.sent && received - chain.started <= MAX_SUPPLEMENT_MS
+      related && !chain.appended && !dispatching && received - chain.started <= MAX_SUPPLEMENT_MS
     const append = related && (extra.recall || stop || withinWindow)
     if (append) {
       active.blocked = true
@@ -531,6 +533,7 @@ export function createTurnQueue({
       p.chat.kind === 'private' &&
       running.has(chatId) &&
       !busyTurns.get(chatId)?.superseded &&
+      !busyTurns.get(chatId)?.review &&
       p.chat.replyTo
     ) {
       pending.delete(chatId)
@@ -587,6 +590,7 @@ export function createTurnQueue({
     delete p.following
     if (p.count > 1) log.info(`${chatId}：合并了 ${p.count} 条消息一起交给她`)
     let content
+    const inputIds = new Set(p.messageIds)
     const turnToken = append
       ? parent
       : {
@@ -733,6 +737,7 @@ export function createTurnQueue({
               ...images,
             )
         }
+        for (const id of gp.freshIds || []) inputIds.add(id)
         p.preparedImages = content.filter((block) => block.type === 'image')
         p.query = [p.retryQuery, gp.query].filter(Boolean).join('\n')
         p.speakers = [...new Set([...(p.retrySpeakers || []), ...gp.speakers])]
@@ -760,6 +765,7 @@ export function createTurnQueue({
         queryText: query,
         speakers: p.speakers,
         messageId: [...p.messageIds].at(-1),
+        inputIds: [...inputIds],
         quoteIds:
           p.chat.kind === 'group'
             ? Object.values<{ mid: string }>(groupRefs.get(p.chat.chatId) || {}).map(

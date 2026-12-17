@@ -15,7 +15,11 @@ import { imageSize, mimeOf, stickerSizeOk } from '../../../src/core/message/medi
 import type { GifGridResult } from '../gif-to-grid/engine.ts'
 import { askModel, canSeeImages } from '../../../src/core/llm/index.ts'
 
+type Recognition = StickerLabel & { gifFailed?: boolean }
+const gifHint = 'GIF 抽帧失败，请检查动图文件和 FFmpeg 服务'
+
 interface AddOptions {
+  deferLabel?: boolean
   name?: string
   tags?: string[]
   from?: string
@@ -31,11 +35,13 @@ const metadataOf = (element?: Element) =>
     ),
   )
 interface CaptionOptions {
+  md5s?: string[]
+  batch?: string
   all?: boolean
   limit?: number
 }
 type RemoveOptions = { remote?: boolean }
-type ImportOptions = { limit?: number }
+type ImportOptions = { limit?: number; deferLabel?: boolean }
 interface StoreOptions {
   dsh: Parameters<typeof canSeeImages>[0]
   generate?: (options: any) => Promise<string>
@@ -184,7 +190,13 @@ export function createStickerStore({
         log.debug('模型不支持看图，跳过表情起名')
         return { name: '', tags: [], noVision: true }
       }
-      const image = await preview(buf)
+      let image
+      try {
+        image = await preview(buf)
+      } catch (error) {
+        log.warn('表情预览失败：', error.message)
+        return { name: '', tags: [], gifFailed: mimeOf(buf) === 'image/gif' }
+      }
       const text = await generate({
         module: 'stickers',
         signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(30_000)]),
@@ -225,9 +237,9 @@ export function createStickerStore({
   }
 
   // 同一账号下聊天、自动收录、上传和批量整理共用识别任务。只保存结果，不保留图片。
-  const running = new Map<string, Promise<StickerLabel>>()
+  const running = new Map<string, Promise<Recognition>>()
   const labels = createStickerLabels(join(directory, 'recognition.json'))
-  function recognize(buf: Buffer, hint = '', force = false): Promise<StickerLabel> {
+  function recognize(buf: Buffer, hint = '', force = false): Promise<Recognition> {
     if (disposed) return Promise.resolve({ name: '', tags: [] })
     const key = createHash('sha256').update(buf).digest('hex')
     const active = running.get(key)
@@ -342,7 +354,7 @@ export function createStickerStore({
 
   async function addFromBuffer(
     buf,
-    { name = '', tags = [], from = 'manual', upload = true, element }: AddOptions = {},
+    { name = '', tags = [], from = 'manual', upload = true, deferLabel = false, element }: AddOptions = {},
   ) {
     if (disposed) return { ok: false, reason: '插件已卸载' }
     const account = upload ? source() : undefined
@@ -385,7 +397,7 @@ export function createStickerStore({
     }
     lib.items.push(item)
     saveLibrary(lib)
-    labelInBackground(item)
+    if (!deferLabel) labelInBackground(item)
     await syncFavorite(item, account)
     return { ok: true, item }
   }
@@ -429,6 +441,7 @@ export function createStickerStore({
     const account = remote && it.emojiId ? accountFor(it) : undefined
     lib.items = lib.items.filter((row) => row.md5 !== md5)
     saveLibrary(lib)
+    imported.delete(md5)
     try {
       unlinkSync(stickerPath(it))
     } catch {}
@@ -449,10 +462,11 @@ export function createStickerStore({
     if (!list.length) return { ok: false, removed: 0, message: '没选表情' }
     const found = loadLibrary().items.filter((i) => list.includes(i.md5))
     if (!found.length) return { ok: false, removed: 0, message: '这些表情已经不在库里了' }
-    const gone = new Set(found.map((item) => item.md5))
+    const gone = new Set<string>(found.map((item) => item.md5))
     const fresh = loadLibrary()
     fresh.items = fresh.items.filter((item) => !gone.has(item.md5))
     saveLibrary(fresh)
+    for (const id of gone) imported.delete(id)
     const targets = found.map((item) => ({
       item,
       account: remote && item.emojiId ? accountFor(item) : undefined,
@@ -506,6 +520,7 @@ export function createStickerStore({
       changed = true
     }
     if (!changed) return { ok: false, message: '请指定要修改的内容' }
+    imported.delete(md5)
     it.edited = randomUUID()
     saveLibrary(lib)
     try {
@@ -531,6 +546,7 @@ export function createStickerStore({
     const label = await caption(readFileSync(stickerPath(it)), JSON.stringify({
       原标记: { name, description, subject, category, tags }, 用户纠正: hint.trim()
     }), hint)
+    if (label.gifFailed) return { ok: false, message: gifHint + '，原标注已保留' }
     if (!label.name || !active()) return { ok: false, message: '未能重新识别，原标注已保留，请检查视觉模型或手动编辑' }
     return edit(md5, { name: label.title || label.name, description: label.name, subject: label.subject,
       category: label.category, tags: label.tags }, revision)
@@ -554,10 +570,17 @@ export function createStickerStore({
   }
 
   let importing = null
-  async function importFavorites({ limit = getConfig().stickers.maxLibrary }: ImportOptions = {}) {
+  let progress = { id: '', running: false, total: 0, done: 0, existed: 0, failed: 0, added: 0, message: '' }
+  const imported = new Map<string, string>()
+  function importStatus() {
+    return { ...progress, pending: imported.size }
+  }
+  async function importFavorites({ limit = getConfig().stickers.maxLibrary, deferLabel = false }: ImportOptions = {}) {
     if (importing) return importing
     const account = source()
     const current = () => !disposed && account?.active() && source()?.selfId === account.selfId
+    imported.clear()
+    progress = { id: randomUUID(), running: true, total: 0, done: 0, existed: 0, failed: 0, added: 0, message: '' }
     importing = (async () => {
       let urls
       try {
@@ -568,34 +591,29 @@ export function createStickerStore({
         return { ok: false, message: '读不到机器人号的 平台收藏表情：' + error.message }
       }
       if (!current()) return { ok: false, message: '接收账号已改变' }
+      progress.total = urls.length
       let added = 0
       let existed = 0
       let failed = 0
       let firstError = ''
       for (const url of urls) {
-        let buf
+        if (!current()) return { ok: false, message: '接收账号已改变' }
         try {
-          buf = await readSticker(h.image(url), fileLimitBytes(getConfig()), account, {
+          const buf = await readSticker(h.image(url), fileLimitBytes(getConfig()), account, {
             cache: false,
           })
+          if (!current()) return { ok: false, message: '接收账号已改变' }
+          const r = await addFromBuffer(buf, { from: 'chat', upload: false, deferLabel })
+          if (r.existed) existed++
+          else if (r.ok && r.item) {
+            imported.set(r.item.md5, r.item.revision)
+            added++
+          } else throw Error(r.reason || '无法保存表情')
         } catch (error) {
           failed++
           if (!firstError) firstError = error instanceof Error ? error.message : String(error)
-          continue
-        }
-        if (!current()) return { ok: false, added, existed, failed, message: '接收账号已改变' }
-        const md5 = createHash('md5').update(buf).digest('hex')
-        if (loadLibrary().items.some((i) => i.md5 === md5)) {
-          existed++
-          continue
-        }
-        const r = await addFromBuffer(buf, { from: 'chat', upload: false })
-        if (r.ok && !r.existed) {
-          added++
-        } else if (r.existed) existed++
-        else {
-          failed++
-          if (!firstError) firstError = r.reason || '无法保存表情'
+        } finally {
+          Object.assign(progress, { added, failed, existed, done: added + failed + existed })
         }
       }
       log.info(
@@ -610,10 +628,14 @@ export function createStickerStore({
         total: urls.length,
         ...(firstError ? { sampleError: firstError } : {}),
         message: urls.length
-          ? `平台收藏里有 ${urls.length} 张：新导入 ${added} 张，已经有 ${existed} 张${failed ? `，${failed} 张下载失败（原因示例：${firstError || '未知错误'}）` : ''}${added && getConfig().stickers.caption ? '。名字在后台慢慢起' : ''}`
+          ? `平台收藏里有 ${urls.length} 张：新导入 ${added} 张，已经有 ${existed} 张${failed ? `，${failed} 张下载失败（原因示例：${firstError || '未知错误'}）` : ''}${added && !deferLabel && getConfig().stickers.caption ? '。名字在后台慢慢起' : ''}`
           : '平台收藏里没有表情',
       }
-    })().finally(() => {
+    })().catch((e) => ({ ok: false, message: e.message || '导入失败' })).then(result => {
+      progress.message = result.message
+      return result
+    }).finally(() => {
+      progress.running = false
       importing = null
     })
     return importing
@@ -665,7 +687,7 @@ export function createStickerStore({
     return all ? items : items.filter((i) => !i.edited && (!stickerLabel(i.description) || !i.category))
   }
 
-  async function captionLibrary({ all = false, limit = 0 }: CaptionOptions = {}) {
+  async function captionLibrary({ all = false, limit = 0, md5s, batch }: CaptionOptions = {}) {
     if (disposed) return { ok: false, message: '模块重载了，重新打开面板再试' }
     if (captionJob && captionJob.running)
       return {
@@ -686,16 +708,23 @@ export function createStickerStore({
           : '当前模型看不了图，起不了名字：面板「模型」里把「视觉能力」改成「支持」，或者换一个能看图的模型',
       }
     }
-    let queue = captionTargets({ all })
+    if (disposed || captionJob?.running) return { ok: false, message: '请等待当前任务结束' }
+    if (batch !== undefined && (!batch || progress.running || progress.id !== batch))
+      return { ok: false, message: '导入批次已变化，请刷新' }
+    if (md5s !== undefined && (!Array.isArray(md5s) || !md5s.length || md5s.some(id => typeof id !== 'string')))
+      return { ok: false, message: '请先选择要重做的表情' }
+    const selected = md5s && new Set(md5s)
+    if (selected || batch) all = true
+    let queue = captionTargets({ all }).filter(i =>
+      (!selected || selected.has(i.md5)) && (!batch || (imported.has(i.md5) && imported.get(i.md5) === i.revision && !i.edited)),
+    ).map(i => ({ ...i }))
     const cap = Math.max(0, Number(limit) || 0)
     if (cap) queue = queue.slice(0, cap)
     if (!queue.length)
       return {
         ok: true,
         total: 0,
-        message: all
-          ? '表情库里还没有表情'
-          : '每张已有画面描述和分类（想全部重做就勾「全部重做」）',
+        message: all ? '没有可重做的表情' : '每张已有画面描述和分类',
       }
     const job = {
       running: true,
@@ -713,14 +742,15 @@ export function createStickerStore({
     }
     captionJob = job
     log.info(
-      `开始给 ${queue.length} 张表情补名字（${all ? '全部重做' : '只补空缺'}${target ? '，模型 ' + target.provider + '/' + target.model : ''}）`,
+      `开始给 ${queue.length} 张表情补名字（${all ? '重新整理' : '只补空缺'}${target ? '，模型 ' + target.provider + '/' + target.model : ''}）`,
     )
     ;(async () => {
       let streak = 0
+      let gifFailures = 0
       for (const want of queue) {
         if (job.cancel) break
         if (streak >= 5) {
-          job.message = `连续失败 ${streak} 张，先停了（模型或网络有问题）`
+          job.message = `连续失败 ${streak} 张，已暂停，请查看日志`
           break
         }
 
@@ -742,7 +772,7 @@ export function createStickerStore({
           job.done++
         }
         if (!buf) continue
-        const { name, category, subject, tags, noVision } = await recognize(
+        const { name, title, category, subject, tags, noVision, gifFailed } = await recognize(
           buf,
           it.summary || '',
           true,
@@ -756,6 +786,7 @@ export function createStickerStore({
             job.message = '模型看不了图，先停了：换一个能看图的模型再试'
             break
           }
+          if (gifFailed) gifFailures++
           streak++
           continue
         }
@@ -767,12 +798,14 @@ export function createStickerStore({
           job.done++
           continue
         }
-        cur.name ||= name
+        if (all || !cur.name) cur.name = (title || name).slice(0, 12)
         cur.description = name
         cur.subject = subject
         cur.category = category
         if (tags.length && (all || !cur.tags?.length)) cur.tags = tags
+        cur.edited = randomUUID()
         saveLibrary(l)
+        imported.delete(cur.md5)
         if (cur.emojiId) {
           try {
             await accountFor(cur)?.rename?.(cur.emojiId, cur.name)
@@ -790,6 +823,7 @@ export function createStickerStore({
         job.message =
           (job.cancel ? '停下来了：这轮' : '整理完了：') +
           `起了 ${job.ok} 张名字，跳过 ${job.skipped} 张，失败 ${job.failed} 张`
+      if (gifFailures) job.message += `（${gifFailures} 张${gifHint}）`
       log.info(job.message)
     })().catch((error) => {
       job.running = false
@@ -807,6 +841,7 @@ export function createStickerStore({
 
   return {
     importFavorites,
+    importStatus,
     labels,
     recognize,
     available,

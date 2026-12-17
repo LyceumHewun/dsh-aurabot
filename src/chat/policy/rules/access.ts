@@ -73,10 +73,11 @@ export function levelFor(cfg, chat) {
   return 'social'
 }
 
-export function presetFor(level, cfg, _chat?) {
+export function presetFor(level, _cfg, _chat?) {
   if (level === 'group-full') return 'aurabot-group-owner'
   if (level !== 'full') return 'aurabot-social'
-  return cfg && cfg.longTasks ? 'aurabot-private-long' : 'aurabot-private'
+  // 保留既有默认预设 ID，升级后继续使用原主会话。
+  return 'aurabot-private-long'
 }
 
 export function sessionPresetFor(level, cfg, chat?) {

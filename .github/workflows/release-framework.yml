@@ -2,7 +2,24 @@ name: Release AuraBot V2
 on:
   push:
     branches: [v2]
-    paths: [package.json, .github/workflows/release-framework.yml, .github/workflows/release-chat-model.yml, .github/scripts/publish-installer.sh, .github/scripts/prune-betas.mjs]
+    paths:
+      - 'src/**'
+      - 'packages/**'
+      - 'client/**'
+      - 'data/**'
+      - 'scripts/**'
+      - '*.mjs'
+      - 'package.json'
+      - 'pnpm-*.yaml'
+      - 'cordis.patch.yml'
+      - '.gitattributes'
+      - '.github/workflows/release-framework.yml'
+      - '.github/workflows/release-chat-model.yml'
+      - '.github/scripts/publish-installer.sh'
+      - '.github/scripts/prune-betas.mjs'
+      - '.github/scripts/update-pages.mjs'
+      - '.github/scripts/publish-development.sh'
+      - '!**/README*.md'
   workflow_dispatch:
 
 permissions:
@@ -24,6 +41,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 101
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -39,42 +57,69 @@ jobs:
           fi
           version=$(node -p "require('./package.json').version")
           [[ "$version" =~ ^2\.[0-9]+\.[0-9]+(-[0-9a-zA-Z.-]+)?$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --paginate --slurp > "$RUNNER_TEMP/releases.json"
+          release=$(jq -c --arg tag "v$version" 'add[] | select(.tag_name == $tag)' "$RUNNER_TEMP/releases.json")
+          if [[ -n "$release" ]]; then
+            if [[ "$GITHUB_EVENT_NAME" != workflow_dispatch ]]; then
+              file="aurabot-$version.tgz"
+              digest=$(jq -r --arg file "$file" '.assets[] | select(.name == $file and .state == "uploaded") | .digest' <<<"$release")
+              if [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]] &&
+                jq -e --arg digest "$digest" 'any(.[][]; .tag_name == "v2-latest" and .name == "AuraBot V2 固定安装入口" and any(.assets[]; .name == "aurabot.tgz" and .state == "uploaded" and .digest == $digest))' "$RUNNER_TEMP/releases.json" >/dev/null; then
+                exit 0
+              fi
+            fi
+          else
+            echo "version=$version" >> "$GITHUB_OUTPUT"
+          fi
           echo "tag=v$version" >> "$GITHUB_OUTPUT"
           node --input-type=module -e "import { v2ReleaseKind } from './src/core/runtime/release-policy.ts'; console.log('kind=' + v2ReleaseKind(process.argv[1]))" "v$version" >> "$GITHUB_OUTPUT"
-          if gh release view "v$version" >/dev/null 2>&1; then exit 0; fi
-          echo "version=$version" >> "$GITHUB_OUTPUT"
       - uses: pnpm/action-setup@v4
         with:
           version: '12.29.0'
-        if: steps.version.outputs.version
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run check
+      - run: pnpm test test/modules/update-pages.test.js test/modules/update-channel.test.js test/modules/source-runtime.test.js test/core/v1-rollback.test.js test/panel/host-owner.test.js
+      - name: Verify the exact GitHub archive with Harness
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/aurabot.tgz"
+          curl -fLsS --retry 3 "https://github.com/$GITHUB_REPOSITORY/archive/$GITHUB_SHA.tar.gz" -o "$archive"
+          npm install --prefix "$RUNNER_TEMP/harness" --ignore-scripts --no-audit --no-fund @deepseek-ai/dsh@latest
+          export DSH_BIN="$RUNNER_TEMP/harness/node_modules/@deepseek-ai/dsh/lib/bin.js"
+          EXPECTED_AURABOT_COMMIT="$GITHUB_SHA" node scripts/verify-install.mjs "$archive" source
+          git log -100 --first-parent --format='%H %s' | jq -Rn '[inputs | {sha: .[:40], subject: .[41:161]}]' > "$RUNNER_TEMP/history.json"
+          jq --arg commit "$GITHUB_SHA" --arg sha256 "$(sha256sum "$archive" | cut -d' ' -f1)" \
+            --slurpfile history "$RUNNER_TEMP/history.json" --argjson size "$(stat -c%s "$archive")" \
+            '{name,version,commit:$commit,size:$size,sha256:$sha256,history:$history[0]}' package.json > development.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: development
+          path: development.json
+          retention-days: 1
       - name: Build and verify installable package
         if: steps.version.outputs.version
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
-          pnpm install --frozen-lockfile
-          pnpm run check
           pnpm run build
           pnpm pack --out "aurabot-$VERSION.tgz"
           tar tzf "aurabot-$VERSION.tgz" > "$RUNNER_TEMP/files"
           for path in index.mjs lib/packages/app/index.js lib/revision.txt dist/client.js dist/sdk/index.mjs dist/sdk/aurabot.d.ts cordis.patch.yml; do
             grep -Fx "package/$path" "$RUNNER_TEMP/files"
           done
-      - name: Verify clean source archive and release installs with Harness
+      - name: Verify the packaged release with Harness
         if: steps.version.outputs.version
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
-          npm install --prefix "$RUNNER_TEMP/harness" --ignore-scripts --no-audit --no-fund @deepseek-ai/dsh@latest
           export DSH_BIN="$RUNNER_TEMP/harness/node_modules/@deepseek-ai/dsh/lib/bin.js"
           export EXPECTED_AURABOT_COMMIT="$GITHUB_SHA"
-          node scripts/verify-install.mjs "https://github.com/$GITHUB_REPOSITORY/archive/$GITHUB_SHA.tar.gz" source
           node scripts/verify-install.mjs "aurabot-$VERSION.tgz" release
       - uses: actions/upload-artifact@v4
         if: steps.version.outputs.version
         with:
           name: framework
-          path: aurabot-*.tgz
+          path: aurabot-${{ steps.version.outputs.version }}.tgz
           retention-days: 1
   publish:
     needs: build
@@ -99,36 +144,6 @@ jobs:
             *) echo "::error::Unknown release kind"; exit 1 ;;
           esac
           gh release create "v$VERSION" "aurabot-$VERSION.tgz" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --generate-notes "${flags[@]}"
-
-  # 自动发版使用 GITHUB_TOKEN，不会再次触发 release.published。
-  # 已有版本也允许重试补齐缺失附件，安装包和已有附件保持不变。
-  refresh-releases:
-    needs: [build, installer]
-    if: ${{ !cancelled() && needs.installer.result == 'success' && needs.build.outputs.tag }}
-    runs-on: ubuntu-latest
-    concurrency: aurabot-development-manifest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-      - name: Retain only the latest verified V2 beta release
-        if: needs.build.outputs.kind == 'beta'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.build.outputs.tag }}
-        run: node .github/scripts/prune-betas.mjs
-      - name: Refresh verified release list without changing the development commit
-        if: ${{ !cancelled() }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          TAG: ${{ needs.build.outputs.tag }}
-        run: bash .github/scripts/publish-development.sh --refresh-releases
 
   attach-model:
     needs: [build, publish]
@@ -156,3 +171,66 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.build.outputs.tag }}
         run: bash .github/scripts/publish-installer.sh
+
+  indexes:
+    needs: [build, installer]
+    if: >-
+      ${{ !cancelled() && needs.build.result == 'success' &&
+          (!needs.build.outputs.tag || needs.installer.result == 'success') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pages: read
+    outputs:
+      deploy: ${{ steps.pages.outputs.deploy }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v4
+        with:
+          name: development
+      - name: Retain only the latest verified V2 beta release
+        if: needs.build.outputs.kind == 'beta'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.build.outputs.tag }}
+        run: node .github/scripts/prune-betas.mjs
+      - name: Publish verified indexes and preserve the legacy client endpoint
+        id: indexes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: bash .github/scripts/publish-development.sh
+      - name: Check GitHub Pages source
+        id: pages
+        if: steps.indexes.outputs.site != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ "$(gh api "repos/$GITHUB_REPOSITORY/pages" --jq .build_type 2>/dev/null || true)" == workflow ]]; then
+            echo "deploy=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::Pages inactive. Select Settings > Pages > GitHub Actions to enable the static indexes. Compatibility downloads remain available."
+          fi
+      - uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3
+        if: steps.pages.outputs.deploy == 'true'
+        with:
+          path: ${{ steps.indexes.outputs.site }}
+
+  pages:
+    needs: indexes
+    if: ${{ !cancelled() && needs.indexes.result == 'success' && needs.indexes.outputs.deploy == 'true' }}
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    permissions:
+      pages: write
+      id-token: write
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4

@@ -142,7 +142,7 @@ export function apply(ctx: PluginContext) {
         if (!status().found) return []
         const target = where.target
         const profile =
-          target?.type === 'private' && where.session?.authority >= 5
+          !where.task && target?.type === 'private' && where.session?.authority >= 5
             ? JSON.stringify([target.platform, target.botId, where.selfId, target.id])
             : ''
         return tools.buildForSession(where.sessionId || where.chat?.chatId || 'default', profile)

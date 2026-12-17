@@ -213,7 +213,7 @@ test('主人私聊按平台、机器人登录身份及人格投递，失效的�
     String(tomorrow.getDate()).padStart(2, '0') +
     ' 12:00'
   cfg.persona.dataOwner = initialPersona
-  cfg.persona.bindings = [{ ...bob, persona: 'xiaohui' }]
+  cfg.persona.bindings = [{ platform: bob.platform, botId: bob.botId, persona: 'xiaohui' }]
   const secondCard = { id: 'xiaohui', name: '小绘精灵', body: '你是小绘精灵。' }
   services.set('persona', {
     current: () => (personaNow(cfg) === secondCard.id ? secondCard : card),
@@ -231,7 +231,7 @@ test('主人私聊按平台、机器人登录身份及人格投递，失效的�
   assert.equal(purpose.closeReminder(reminder.id, alice).ok, false)
   cfg.persona.bindings = []
   assert.deepEqual(purpose.state(bob).reminders, [])
-  cfg.persona.bindings = [{ ...bob, persona: 'xiaohui' }]
+  cfg.persona.bindings = [{ platform: bob.platform, botId: bob.botId, persona: 'xiaohui' }]
   assert.equal(purpose.closeReminder(reminder.id, bob).ok, true)
   const due = purpose
     .select(bob)

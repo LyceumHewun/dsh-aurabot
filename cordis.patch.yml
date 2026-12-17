@@ -3,9 +3,7 @@
 # 1) aurabot / aurabot-dev：插件本体（宿主半边 packages/app/index.ts + 网页半边 client/client.ts）
 #    发布态走 index.mjs -> lib/；本机开发起 dsh 时带 AURABOT_DEV=1 就切到 aurabot-dev，
 #    直接跑 src 里的 TS，改 .ts 即热重载，不需要任何编译产物。
-# 2) 三个 agent preset，只给 Aurabot 自己建的 QQ 会话/子智能体用：
-#    - aurabot-private：主人私聊，完整工具 + 大肥鱼人格
-#    - aurabot-private-long：同上，另挂 jobs + schedule（面板「长任务模式」打开时用，默认关）
+# 2) 主聊天预设只负责沟通、委派和验收。保留旧私聊预设 ID，兼容已有会话。
 #    - aurabot-social ：群聊 / 其他人私聊，没有任何本地工具（shell / 文件 / 网络），只有插件按会话挂的 QQ 工具
 #    - aurabot-subagent：插件内部委派给子智能体（hub.runSubagentTurn）时用——不带人格，只带本机操作工具，
 #      子级拿它自己的任务书干活（手机逛逛等），不继承 QQ 会话的工具组成
@@ -30,7 +28,7 @@
       config:
         id: aurabot-private
         name: Aurabot · 主人私聊
-        description: 大肥鱼在 QQ 上和主人私聊时用：人格 + 完整工具
+        description: 兼容已有主人私聊，执行任务通过独立子会话委派
         order: 60
         plugins:
           - id: persona
@@ -42,18 +40,6 @@
               complete: true
           - id: time-context
             name: '@deepseek-ai/dsh-time-context'
-          - id: tool-bash
-            name: '@deepseek-ai/dsh-tool-bash'
-            disabled: !!js process.platform === 'win32'
-          - id: tool-pwsh
-            name: '@deepseek-ai/dsh-tool-pwsh'
-            disabled: !!js process.platform !== 'win32'
-          - id: tool-fs
-            name: '@deepseek-ai/dsh-tool-fs'
-          - id: tool-fs-search
-            name: '@deepseek-ai/dsh-tool-fs-search'
-            config:
-              sampleOverCapGlobResults: false
           - id: compaction
             name: cordis:group
             group: true
@@ -77,17 +63,12 @@
                   thresholdChars: 8192
                   headChars: 4096
                   tailChars: 1024
-          - id: tool-web
-            name: '@deepseek-ai/dsh-tool-web'
-            config:
-              fetch: true
-              searchTimeoutMs: 60000
     - id: preset-aurabot-private-long
       name: '@deepseek-ai/dsh-agent-preset'
       config:
         id: aurabot-private-long
-        name: Aurabot · 主人私聊（长任务模式）
-        description: 主人私聊 + 后台任务（jobs）和定时任务（schedule）：长任务跑完会自动唤醒她回报
+        name: Aurabot · 主人私聊（任务委派）
+        description: 主会话负责聊天与验收，独立任务完成后自动通知
         order: 62
         plugins:
           - id: persona
@@ -99,18 +80,6 @@
               complete: true
           - id: time-context
             name: '@deepseek-ai/dsh-time-context'
-          - id: tool-bash
-            name: '@deepseek-ai/dsh-tool-bash'
-            disabled: !!js process.platform === 'win32'
-          - id: tool-pwsh
-            name: '@deepseek-ai/dsh-tool-pwsh'
-            disabled: !!js process.platform !== 'win32'
-          - id: tool-fs
-            name: '@deepseek-ai/dsh-tool-fs'
-          - id: tool-fs-search
-            name: '@deepseek-ai/dsh-tool-fs-search'
-            config:
-              sampleOverCapGlobResults: false
           - id: compaction
             name: cordis:group
             group: true
@@ -134,16 +103,6 @@
                   thresholdChars: 8192
                   headChars: 4096
                   tailChars: 1024
-          - id: tool-web
-            name: '@deepseek-ai/dsh-tool-web'
-            config:
-              fetch: true
-              searchTimeoutMs: 60000
-          # 长任务模式：后台跑命令、完成后自动唤醒；以及一次性/周期定时任务
-          - id: tool-jobs
-            name: '@deepseek-ai/dsh-tool-jobs'
-          - id: tool-schedule
-            name: '@deepseek-ai/dsh-tool-schedule'
     # 子智能体专用：插件 hub.runSubagentTurn 派活时指定（request.agentPreset）。
     # 不带人格（DSH 默认编程助手身份更适合执行自足任务书），只给本机操作工具；
     # 父级是 aurabot-social（零本地工具），子级不显式指定就会继承它、拿不到 shell——手机任务就废了。
@@ -192,6 +151,11 @@
                   thresholdChars: 8192
                   headChars: 4096
                   tailChars: 1024
+          - id: tool-web
+            name: '@deepseek-ai/dsh-tool-web'
+            config:
+              fetch: true
+              searchTimeoutMs: 60000
     - id: preset-aurabot-social
       name: '@deepseek-ai/dsh-agent-preset'
       config:
@@ -223,15 +187,13 @@
                   retainRatio: 0.05
               - id: command-compact
                 name: '@deepseek-ai/dsh-command-compact'
-    # 群聊「主人本机工具」档：只有 group.ownerTools 打开的群才用（默认关）。
-    # 人格按群聊写（group-owner），工具照 private 配；hub 在别人说话那一轮用 tools.restrict
-    # 把核心工具收走，只留插件自己的社交工具，所以这一档不能直接复用 full。
+    # 群内允许委派本机任务时使用，执行权限按发起人另行核验。
     - id: preset-aurabot-group-owner
       name: '@deepseek-ai/dsh-agent-preset'
       config:
         id: aurabot-group-owner
-        name: Aurabot · 群聊（主人动手）
-        description: 主人在群里让它动本机时用：人格照群聊，工具是完整的一套
+        name: Aurabot · 群聊（任务委派）
+        description: 群聊人格，授权后可委派本机任务
         order: 62
         plugins:
           - id: persona
@@ -241,18 +203,6 @@
               complete: true
           - id: time-context
             name: '@deepseek-ai/dsh-time-context'
-          - id: tool-bash
-            name: '@deepseek-ai/dsh-tool-bash'
-            disabled: !!js process.platform === 'win32'
-          - id: tool-pwsh
-            name: '@deepseek-ai/dsh-tool-pwsh'
-            disabled: !!js process.platform !== 'win32'
-          - id: tool-fs
-            name: '@deepseek-ai/dsh-tool-fs'
-          - id: tool-fs-search
-            name: '@deepseek-ai/dsh-tool-fs-search'
-            config:
-              sampleOverCapGlobResults: false
           - id: compaction
             name: cordis:group
             group: true
@@ -276,11 +226,6 @@
                   thresholdChars: 8192
                   headChars: 4096
                   tailChars: 1024
-          - id: tool-web
-            name: '@deepseek-ai/dsh-tool-web'
-            config:
-              fetch: true
-              searchTimeoutMs: 60000
     # 自驱引擎专用：她自己的后台会话（system:autotelic*）用（docs/AUTOTELIC-PLAN.md §3 P0.1）。
     # 必须插在 preset-aurabot-social 之后：test/subagent-delegation.test.js 从 subagent 切到
     # 第一个 social，插前面会打挂那条切片断言。首期不给 bash / pwsh（lethal trifecta，§4.7 选 A）：

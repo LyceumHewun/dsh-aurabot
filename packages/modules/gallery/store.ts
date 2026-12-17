@@ -453,6 +453,7 @@ export function createGalleryStore(rootDir: string, opts: GalleryStoreOptions = 
   return {
     root,
     syncDisk,
+    indexed: (id: string, category: string) => readIndex().items.find(item => item.id === id && item.category === category),
     save,
     categories,
     list,

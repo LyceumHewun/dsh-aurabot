@@ -31,7 +31,7 @@ WebSocket 和 Webhook 使用同一套事件解析。普通图文、语音、文�
 
 ## 哔哩哔哩
 
-账号会话由内置哔哩哔哩服务管理。社区插件可声明依赖 `bilibili`，通过 `ctx.bilibili.account(uid)` 使用同一账号。私信支持文本、图片、撤回和按序号查询历史。视频评论使用 `BV:完整BVID` 频道和直接父评论路由。搜索、视频、用户、动态和直播订阅见[原生方法表](../modules/bilibili/protocol/arguments.ts)。动态、直播轮询与弹幕连接随实例释放。外部解析服务不会收到扫码 Cookie。
+账号会话由社区插件「网上冲浪」管理。社区插件可声明依赖 `bilibili`，通过 `ctx.bilibili.account(uid)` 使用同一账号。私信支持文本、图片、撤回和按序号查询历史。视频评论使用 `BV:完整BVID` 频道和直接父评论路由。搜索、视频、用户、动态和直播订阅见[原生方法表](../modules/bilibili/protocol/arguments.ts)。动态、直播轮询与弹幕连接随实例释放。外部解析服务不会收到扫码 Cookie。
 
 ## 上游来源
 

@@ -1,5 +1,4 @@
 optimisticRepeatInstall: false
 allowBuilds:
   esbuild: true
-  onnxruntime-node: true
   protobufjs: true

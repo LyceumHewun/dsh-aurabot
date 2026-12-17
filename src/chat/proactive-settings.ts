@@ -20,8 +20,8 @@ export const proactiveDefaults = {
   reminderRetry: true,
 }
 
-export function proactiveAccountKey(account: Account) {
-  return JSON.stringify([account.platform, account.botId, account.selfId])
+export function proactiveAccountKey(account: Pick<Account, "platform" | "botId">) {
+  return JSON.stringify([account.platform, account.botId])
 }
 
 export function privateContacts(gate: InboundAccess | undefined, account: Account) {
@@ -45,7 +45,9 @@ export function privateContacts(gate: InboundAccess | undefined, account: Accoun
 }
 
 export function accountSettings(root, account: Account): typeof proactiveDefaults {
-  const saved = root.speakUp?.accounts?.[proactiveAccountKey(account)] || {}
+  const accounts = root.speakUp?.accounts
+  const saved = accounts?.[proactiveAccountKey(account)] ??
+    accounts?.[JSON.stringify([account.platform, account.botId, account.selfId])] ?? {}
   const allow = Array.isArray(saved.allow)
     ? privateContacts(root.inboundAccess, account).filter((id) => saved.allow.includes(id))
     : []
@@ -73,7 +75,7 @@ export function normalizeProactiveAccounts(raw: unknown): Record<string, Record<
     }
     if (
       !Array.isArray(identity) ||
-      identity.length !== 3 ||
+      (identity.length !== 2 && identity.length !== 3) ||
       !identity.every((id) => typeof id === 'string' && id.trim())
     )
       continue

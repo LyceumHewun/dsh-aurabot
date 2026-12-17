@@ -1,3 +1,4 @@
+import { updateFiles } from './update-files.ts'
 import React, { useEffect, useState } from '../../core/ui/react.ts'
 import { get, post } from '../../core/api/api.ts'
 import {
@@ -46,6 +47,7 @@ export function PersonaMarket({ toast, reload, go }) {
         id: card.id,
         sha256: card.sha256,
         localId,
+        from: localId ? undefined : card.installedSha256,
       })
       if (!result.ok) {
         toast(result.message, 'err')
@@ -58,6 +60,17 @@ export function PersonaMarket({ toast, reload, go }) {
     } finally {
       setBusy(false)
     }
+  }
+  const [progress, setProgress] = useState('')
+  const updates = (market?.cards || []).filter(item => item.update && !item.modified && item.id !== 'dafeiyu')
+  async function updateAll() {
+    if (busy || !updates.length) return
+    setBusy(true)
+    try {
+      await updateFiles('/persona/market/install', updates, toast, setProgress)
+      await reload()
+      await load()
+    } finally { setProgress(''); setBusy(false) }
   }
   const term = search.trim().toLowerCase()
   const cards = (market?.cards || []).filter((card) => card.id !== 'dafeiyu')
@@ -105,6 +118,9 @@ export function PersonaMarket({ toast, reload, go }) {
           )}
           <button type="button" className="ps-button" disabled={busy} onClick={() => load(true)}>
             刷新市场
+          </button>
+          <button type="button" className="ps-button primary" disabled={Boolean(busy) || !updates.length} onClick={updateAll}>
+            {progress || `一键更新（${updates.length}）`}
           </button>
         </div>
         {updatedAtLabel && <p className="ps-updated">此数据最后更新于 {updatedAtLabel}</p>}
@@ -155,8 +171,8 @@ export function PersonaMarket({ toast, reload, go }) {
                   <button className="ps-link" disabled={busy} onClick={() => show(card)}>
                     查看原文
                   </button>
-                  <button className="ps-button" disabled={busy} onClick={() => download(card)}>
-                    下载
+                  <button className="ps-button" disabled={busy || (card.installed && !card.update)} onClick={() => download(card)}>
+                    {card.modified ? '本地已修改' : card.update ? '更新' : card.installed ? '已安装' : '下载'}
                   </button>
                 </div>
               </div>
@@ -211,10 +227,10 @@ export function PersonaMarket({ toast, reload, go }) {
                 <button
                   type="button"
                   className="ps-button primary"
-                  disabled={busy}
+                  disabled={busy || (preview.installed && !preview.update)}
                   onClick={() => download(preview)}
                 >
-                  下载
+                  {preview.modified ? '本地已修改' : preview.update ? '更新' : preview.installed ? '已安装' : '下载'}
                 </button>
                 {preview.installed && (
                   <button
@@ -223,7 +239,7 @@ export function PersonaMarket({ toast, reload, go }) {
                     disabled={busy}
                     onClick={() => setCopy({ id: preview.id.slice(0, 35) + '-copy' })}
                   >
-                    另存为新人格
+                    另存为副本
                   </button>
                 )}
               </div>

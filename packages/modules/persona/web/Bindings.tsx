@@ -2,14 +2,10 @@ import React from '../../../../client/core/ui/react.ts'
 import { useEffect, useRef, useState } from '../../../../client/core/ui/react.ts'
 import { accountName } from '../../../../client/core/ui/bot-account.ts'
 import { Card, Select } from '../../../../client/core/ui/ui.ts'
-import { get, post } from '../../../../client/core/api/api.ts'
+import { post } from '../../../../client/core/api/api.ts'
 import { bindingKey } from '../../../../src/persona/bindings.ts'
 
-const kinds = { group: '群聊', private: '私聊', channel: '频道', user: '用户' }
-const targetLabel = (scope) =>
-  [scope.platform, scope.botId, scope.type && kinds[scope.type] + ' ' + scope.id]
-    .filter(Boolean)
-    .join(' / ')
+const targetLabel = (scope) => [scope.platform, scope.botId].join(' / ')
 
 export function PersonaBindings({ st, toast, reload }) {
   const editor = useRef(null)
@@ -22,33 +18,13 @@ export function PersonaBindings({ st, toast, reload }) {
   const [selected, select] = useState(config.current || cards[0]?.id || '')
   const [platform, setPlatform] = useState('')
   const [botId, setBot] = useState('')
-  const [type, setType] = useState('')
-  const [channel, setChannel] = useState('')
   const [busy, setBusy] = useState(false)
-  const [channels, setChannels] = useState([])
   const connections = st.connections || []
   const platforms = [
     ...new Set<string>([...connections, ...bindings].map((row) => row.platform).filter(Boolean)),
   ]
   const chosenPlatform = platform || platforms[0] || ''
   const bots = connections.filter((row) => row.platform === chosenPlatform && row.id)
-  const identityKey = JSON.stringify(bots.map((row) => [row.id, row.status]))
-  useEffect(() => {
-    let active = true
-    setChannels([])
-    if (chosenPlatform)
-      get(
-        '/persona/targets?platform=' +
-          encodeURIComponent(chosenPlatform) +
-          '&botId=' +
-          encodeURIComponent(botId),
-      ).then((r) => {
-        if (active) setChannels(r.rows || [])
-      })
-    return () => {
-      active = false
-    }
-  }, [chosenPlatform, botId, identityKey])
   const bind = async (scope, persona) => {
     if (busy) return
     setBusy(true)
@@ -63,18 +39,13 @@ export function PersonaBindings({ st, toast, reload }) {
       setBusy(false)
     }
   }
-  const scope = {
-    platform: chosenPlatform,
-    ...(botId && { botId }),
-    ...(type && { type, id: channel.trim() }),
-  }
-  const targetKind = type === 'user' ? 'private' : type
-  const fieldsReady = chosenPlatform && (!type || channel.trim())
+  const scope = { platform: chosenPlatform, botId }
+  const fieldsReady = bots.some((row) => row.id === botId)
   return (
-    <section ref={editor} tabIndex={-1} aria-label="配置单个会话的人格卡" className="ab-grid">
+    <section ref={editor} tabIndex={-1} aria-label="配置机器人实例的人格卡" className="ab-grid">
       <Card
-        title="配置单个会话的人格卡"
-        desc="已绑定的群聊、频道和私聊优先使用自己的角色卡。其他会话依次使用发言用户、机器人、平台和默认人格。"
+        title="配置机器人实例的人格卡"
+        desc="一个适配器实例统一使用一张角色卡。要在不同群扮演不同角色，可以新建实例并分别设置频道范围。"
       >
         <form
           className="ab-binding-form"
@@ -96,7 +67,6 @@ export function PersonaBindings({ st, toast, reload }) {
               onChange={(value) => {
                 setPlatform(value)
                 setBot('')
-                setChannel('')
               }}
             />
           </label>
@@ -106,58 +76,14 @@ export function PersonaBindings({ st, toast, reload }) {
               ariaLabel="机器人"
               value={botId}
               options={[
-                { value: '', label: '此平台全部机器人' },
+                { value: '', label: '请选择实例' },
                 ...bots.map((row) => ({ value: row.id, label: accountName(row, bots) })),
               ]}
               onChange={(value) => {
                 setBot(value)
-                setChannel('')
               }}
             />
           </label>
-          <label>
-            范围
-            <Select
-              ariaLabel="范围"
-              value={type}
-              options={[
-                { value: '', label: '全部会话' },
-                ...Object.entries(kinds).map(([value, label]) => ({ value, label })),
-              ]}
-              onChange={(value) => {
-                setType(value)
-                setChannel('')
-              }}
-            />
-          </label>
-          {type && (
-            <label>
-              已知会话
-              <Select
-                ariaLabel="已知会话"
-                value={channels.some((c) => c.kind === targetKind && c.id === channel) ? channel : ''}
-                options={[
-                  { value: '', label: '选择或填写 ID' },
-                  ...channels
-                    .filter((c) => c.kind === targetKind)
-                    .map((c) => ({ value: c.id, label: c.name || c.id })),
-                ]}
-                onChange={setChannel}
-              />
-            </label>
-          )}
-          {type && (
-            <label>
-              {kinds[type] + ' ID'}
-              <input
-                aria-label={kinds[type] + ' ID'}
-                required
-                className="ab-input"
-                value={channel}
-                onChange={(e) => setChannel(e.target.value)}
-              />
-            </label>
-          )}
           <label>
             角色卡
             <Select
@@ -177,7 +103,7 @@ export function PersonaBindings({ st, toast, reload }) {
         </form>
       </Card>
       {bindings.length > 0 && (
-        <Card title="已绑定的范围">
+        <Card title="已绑定的实例">
           {bindings.map((row) => (
             <div key={bindingKey(row)} className="ab-list-row">
               <div className="ab-list-main">

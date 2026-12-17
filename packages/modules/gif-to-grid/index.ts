@@ -5,14 +5,18 @@ import { defineTool, int, str, type ToolContentBlock } from '../../../src/tools/
 import { registerImagePolicy } from '../../../src/core/message/media/preview.ts'
 import { imageToolBlock } from '../../../src/core/message/media/img.ts'
 import { gifBufferToGrid, Semaphore, type GifGridOptions } from './engine.ts'
+import { videoReader } from './video-input.ts'
 
 export const name = '图片预处理功能'
 export const botScoped = false
-export const description = '为模型生成静态图预览、长截图分段和 GIF 关键帧网格，保留原图。'
+export const description = '为模型生成静态图预览、长截图分段、GIF 和视频分镜，保留原始消息。'
 export const usage =
-  '只处理发给模型的副本。长宽比达到 3 倍且超过预览长边限制时，按顺序切分并保留重叠区域。多图会话会优先给每张原图留出位置。GIF 优先抽取最多九帧，FFmpeg 不可用时尝试首帧。'
+  '长宽比达到 3 倍且超过预览长边限制时，分段保留重叠区域。GIF 和视频按变化最多抽九帧。视频附件自动处理，B 站分享链接仅在模型调用工具时读取公开画面。视频需要 FFmpeg，每条消息最多处理三个视频的前 180 秒，仅分析画面。网络视频下载上限 60 MB，同时受框架下载限制。最近 8 个视频可在原会话按格放大，最多缓存 30 分钟。'
 
 export const config = Schema.object({
+  autoConvertInbound: Schema.boolean().default(true).title('将 GIF 动图转为关键帧网格'),
+  splitLongImages: Schema.boolean().default(true).title('分段阅读过长图片'),
+  processVideo: Schema.boolean().default(true).title('视频分镜与 B 站按需阅读'),
   maxSide: Schema.number()
     .min(512)
     .max(2048)
@@ -25,7 +29,6 @@ export const config = Schema.object({
     .step(1)
     .default(6)
     .title('单张长图最多分段数（1 为整图缩放）'),
-  autoConvertInbound: Schema.boolean().default(true).title('自动将聊天收到的 GIF 转为关键帧网格图'),
   maxFrames: Schema.number()
     .min(2)
     .max(9)
@@ -83,9 +86,13 @@ export function apply(ctx: PluginContext) {
     return limiter.run(() => gifBufferToGrid(buf, buildOptions(overrides)))
   }
 
+  const videoTools = videoReader(ctx, limiter, () => buildOptions({ timeoutMs: 12_000 }))
   if (ctx.harness) {
     const remove = registerImagePolicy(ctx.harness, () => ({
-      slices: Math.max(1, Math.min(8, Math.floor(Number(ctx.config.maxSlices) || 6))),
+      slices:
+        ctx.config.splitLongImages === false
+          ? 1
+          : Math.max(1, Math.min(8, Math.floor(Number(ctx.config.maxSlices) || 6))),
       side: Math.max(512, Math.min(2048, Math.floor(Number(ctx.config.maxSide) || 2048))),
       ffmpegPath: ctx.root.config.local?.ffmpegPath || '',
       grid:
@@ -97,11 +104,14 @@ export function apply(ctx: PluginContext) {
     ctx.on('dispose', remove)
   }
 
-  ctx.toolSummary?.('将 GIF 关键帧拼成静态网格图供查看。')
+  ctx.toolSummary?.('查看 GIF 网格、按需阅读 B 站视频或放大视频分镜。')
   ctx.tool(
     (where) => {
-      if (!['private', 'group'].includes(where.target?.type || '')) return []
+      if (!['private', 'group', 'channel'].includes(where.target?.type || '')) return []
+      const video = videoTools(where)
+      if (ctx.config.autoConvertInbound === false || where.target.type === 'channel') return video
       return [
+        ...video,
         defineTool({
           name: 'gif_to_grid',
           summary: '将 GIF 关键帧拼成静态网格图供查看。',
@@ -165,7 +175,7 @@ export function apply(ctx: PluginContext) {
         }),
       ]
     },
-    ['gif_to_grid'],
+    ['gif_to_grid', 'video_frame', 'read_bilibili_video'],
   )
 
   const api = { convertBuffer }

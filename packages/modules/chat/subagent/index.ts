@@ -74,7 +74,7 @@ export function createSubagent({
     if (!fromOwner && !fromBackground) {
       throw Object.assign(
         new Error(
-          '子智能体委派要主人开口：source 必须是主人私聊，或打开「后台子智能体」开关（没人应答时一律拒绝）',
+          '插件委派需要主人最近 5 分钟内在私聊中说过话，或开启「允许插件无人值守委派」',
         ),
         { code: 'OWNER_REQUIRED' },
       )
@@ -101,28 +101,51 @@ export function createSubagent({
     const parentAgentRef = await parent()
     assertActive()
     const ac = new AbortController()
+    const limit = Math.max(5000, Number(timeoutMs) || 600000)
     const timer = setTimeout(
-      () => ac.abort(new Error(`子智能体超时（${Math.round(timeoutMs / 1000)} 秒）`)),
-      Math.max(5000, Number(timeoutMs) || 600000),
+      () => ac.abort(new Error(`子智能体超时（${Math.round(limit / 1000)} 秒）`)),
+      limit,
     )
     let activation: any = null
+    const timeout = new Promise<never>((_, reject) => {
+      ac.signal.addEventListener('abort', () => reject(ac.signal.reason), { once: true })
+    })
+    async function release(child) {
+      try { await child.dispose?.() } catch {
+        if (child.childId) {
+          try { subagents.interrupt?.(child.childId, { kind: 'user' }) } catch {}
+        }
+        log.warn('子智能体释放失败，已尝试中断')
+      }
+    }
     try {
       await openHarnessSession(dsh, async () => {
-        activation = await subagents.startActivation({
+        const request = {
+          prompt: [{ type: 'text', text: String(prompt) }],
+          parent: parentAgentRef,
+          agentPreset: 'aurabot-subagent',
+        }
+        const opening = subagents.startActivation({
           provider: 'spawn',
           label: String(title || name || '任务').slice(0, 80),
-
-          request: {
-            prompt: [{ type: 'text', text: String(prompt) }],
-            parent: parentAgentRef,
-            agentPreset: 'aurabot-subagent',
-          },
+          // 新版 DSH 读顶层字段，旧版读 request。一次提交，避免重试时重复执行。
+          ...request,
+          request,
           signal: ac.signal,
           delivery: 'caller',
         })
+        activation = await Promise.race([timeout, Promise.resolve(opening).then(child => {
+          if (ac.signal.aborted) {
+            void Promise.resolve(child.result).catch(() => {})
+            void release(child)
+            ac.signal.throwIfAborted()
+          }
+          return child
+        })])
         if (activation.childId) recordHarnessSession(activation.childId)
       })
-      const r = await activation.result
+      // DSH 接单后不再监听启动信号，超时也要进入 finally 释放本次执行。
+      const r = await Promise.race([timeout, activation.result])
       if (r && r.error) throw new Error(`子智能体执行失败：${r.error}`)
       if (r && typeof r === 'object' && 'stopReason' in r && r.stopReason !== 'completed') {
         throw Object.assign(new Error('子智能体没有正常完成'), { code: 'SUBAGENT_INCOMPLETE' })
@@ -158,8 +181,12 @@ export function createSubagent({
       return parts[parts.length - 1]
     } finally {
       clearTimeout(timer)
-      if (activation && typeof activation.dispose === 'function')
-        activation.dispose().catch(() => {})
+      if (activation) {
+        if (ac.signal.aborted && activation.childId) {
+          try { subagents.interrupt?.(activation.childId, { kind: 'user' }) } catch {}
+        }
+        void release(activation)
+      }
     }
   }
 

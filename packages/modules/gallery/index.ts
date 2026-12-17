@@ -1,7 +1,9 @@
-import { resolve } from 'node:path'
+import { readFileSync, realpathSync } from 'node:fs'
+import { resolve, sep } from 'node:path'
+import { mimeOf } from '../../../src/core/message/media/inspect.ts'
 import { fileURLToPath } from 'node:url'
 import { boundPersona } from '../../../src/persona/bindings.ts'
-import { personaNow, safeId } from '../../../src/persona/personas.ts'
+import { listPersonas, readPersona, personaNow, safeId } from '../../../src/persona/personas.ts'
 import { dataDir } from '../../../src/core/store/index.ts'
 import { elementBytes, fetchImage } from '../../../src/core/net/index.ts'
 import { Schema } from '../../sdk/index.ts'
@@ -83,6 +85,39 @@ export function apply(ctx: PluginContext) {
       maxItems: Number(ctx.config.maxItemsPerPersona) || 500,
     })
   }
+
+  const available = () => listPersonas().map(({ id, name }) => ({ id, name }))
+  const gallery = (req, listing = false) => {
+    const q = ctx.server.query(req)
+    const personas = listing ? available() : []
+    const id = q.persona || personaNow(ctx.root.config)
+    if (!id || safeId(id) !== id || !(listing ? personas.some(p => p.id === id) : readPersona(id))) throw Error('请选择有效的人格')
+    return { personas, id, store: storeFor(id), q }
+  }
+  ctx.server?.get?.('/gallery/library', (req) => {
+    const { personas, id, store, q } = gallery(req, true)
+    const all = store.syncDisk().items.sort((a, b) => b.at - a.at)
+    const categories = new Map<string, number>()
+    for (const item of all) categories.set(item.category, (categories.get(item.category) || 0) + 1)
+    const filtered = q.category ? all.filter(item => item.category === q.category) : all
+    const offset = Math.max(0, Math.trunc(Number(q.offset) || 0))
+    return {
+      ok: true, personas, id, categories: Array.from(categories, ([name, count]) => ({ name, count })),
+      total: all.length, matched: filtered.length,
+      items: filtered.slice(offset, offset + 48).map(({ id, name, category, tags, note, width, height, at }) =>
+        ({ id, name, category, tags, note, width, height, at })),
+    }
+  }, { access: 'panel' })
+  ctx.server?.get?.('/gallery/image', (req, res) => {
+    const { store, q } = gallery(req)
+    const item = store.indexed(String(q.id), String(q.category))
+    const file = item && store.absPath(item)
+    if (!file || !realpathSync(file).startsWith(realpathSync(store.root) + sep)) return ctx.server.send(res, 404, '')
+    const data = readFileSync(file)
+    const mime = mimeOf(data)
+    if (!/^image\/(png|jpeg|gif|webp|avif|bmp)$/.test(mime)) return ctx.server.send(res, 415, '')
+    return ctx.server.send(res, 200, data, mime)
+  }, { access: 'panel' })
 
   ctx.toolSummary?.(({ tools }) => [
     tools.includes('gallery_list') && '查询图库',

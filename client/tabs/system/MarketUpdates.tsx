@@ -18,7 +18,7 @@ export function MarketUpdates({ items, progress, onClose, onUpdated }) {
     setRunning(true)
     try {
       const response = await post('/modules/community/update-many', {
-        items: items.map(({ id, installed, version }) => ({ id, from: installed, to: version })),
+        items: items.map(({ id, installed, version, artifact }) => ({ id, from: installed, to: version, sha256: artifact?.sha256 })),
       })
       setResult(response)
       await onUpdated()
