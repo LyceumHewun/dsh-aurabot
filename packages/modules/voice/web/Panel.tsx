@@ -199,8 +199,13 @@ function Voice({ st, draft, setDraft, toast, reload, go, extensions = [] }) {
         )}
       </Card>
       <Card title="什么时候发语音" collapsible>
-        <Row label="短回复变语音的概率">{f.percent('voice.autoChance')}</Row>
-        <Row label="多短算短回复">
+        <Row
+          label="提示本轮发语音的概率"
+          hint="命中后会在当轮附注提醒模型使用 <voice> 标签，不再事后强转普通文字"
+        >
+          {f.percent('voice.autoChance')}
+        </Row>
+        <Row label="建议语音字数上限">
           {f.range('voice.autoMaxChars', 10, 200, 5, (v) => v + ' 字')}
         </Row>
         <Row label="表情和语音分开发" hint="开启后，表情会作为文字另发；关闭后跳过表情。">

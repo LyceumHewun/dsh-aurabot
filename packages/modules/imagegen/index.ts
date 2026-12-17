@@ -316,6 +316,75 @@ export function apply(ctx, config) {
                 if (!buf) return { ok: false, message: '未找到指定参考图，请引用原图后重试。' }
                 extraRefs.push(buf)
               }
+              let references = []
+              let fullPrompt = String(prompt || '')
+              let fallback = ''
+              let selectedCount = 0
+              if (self) {
+                const look = hub.persona.look(sessionId)
+                const appearance = typeof look.appearance === 'string' ? look.appearance.trim() : ''
+                if (appearance) fullPrompt = `角色外貌：${appearance}\n画面要求：${fullPrompt}`
+                const selected = Array.isArray(look.references)
+                  ? look.references
+                  : look.image
+                    ? [{ image: look.image, note: '' }]
+                    : []
+                selectedCount = selected.length
+                const limit = await gen.referenceLimit()
+                if (selected.length && !limit)
+                  return {
+                    ok: false,
+                    message: '当前服务无法使用人设参考图，请开启参考图或切换服务。',
+                  }
+                if (extraRefs.length) {
+                  if (selected.length) {
+                    if (limit < extraRefs.length + 1)
+                      return {
+                        ok: false,
+                        message: '合照需要可用的人设图，以及能同时接收人设图和用户照片的接口。',
+                      }
+                  } else {
+                    if (!appearance)
+                      return {
+                        ok: false,
+                        message: '合照需要可用的人设图或外貌设定。',
+                      }
+                    if (limit < extraRefs.length)
+                      return {
+                        ok: false,
+                        message:
+                          limit === 0
+                            ? '当前接口无法使用原图，请选择支持参考图的接口。'
+                            : '当前服务最多支持 ' + limit + ' 张参考图，请减少图片后再试。',
+                      }
+                  }
+                }
+                references = [
+                  ...selected.slice(0, Math.max(0, limit - extraRefs.length)),
+                  ...extraRefs.map((image) => ({ image, note: '用户提供的参考图' })),
+                ]
+                if (selected.length > references.length && references.length)
+                  fallback = `当前服务最多支持 ${limit} 张参考图，已使用所选图片中的前 ${references.length} 张。`
+                else if (!selected.length && appearance && extraRefs.length)
+                  fallback = '本次未使用人设图，仅按外貌文字结合参考图生成，形象一致性有限。'
+                else if (!references.length && appearance)
+                  fallback = '本次未使用人设图，仅按外貌文字生成，形象一致性有限。'
+              } else {
+                if (reference) references = [{ image: reference, note: '' }]
+                for (const buf of extraRefs)
+                  if (!reference || buf !== reference) references.push({ image: buf, note: '' })
+                if (references.length) {
+                  const limit = await gen.referenceLimit()
+                  if (limit === 0)
+                    return { ok: false, message: '当前接口无法使用原图，请选择支持参考图的接口。' }
+                  if (references.length > limit) {
+                    return {
+                      ok: false,
+                      message: '当前服务最多支持 ' + limit + ' 张参考图，请减少图片后再试。',
+                    }
+                  }
+                }
+              }
               const text = typeof notice === 'string' ? notice.trim().slice(0, 200) : ''
               if (!current()) return changed
               const NOTICE_OPTS = { turnNotice: true }
@@ -379,55 +448,6 @@ export function apply(ctx, config) {
                     await hub.sendText(chat.chatId, `${fallback}（${issue}）`)
                 } catch (e) {
                   ctx.logger.debug('生图进度回复没发出去：', e.message)
-                }
-              }
-              let references = []
-              let fullPrompt = String(prompt || '')
-              let fallback = ''
-              let selectedCount = 0
-              if (self) {
-                const look = hub.persona.look(sessionId)
-                const appearance = typeof look.appearance === 'string' ? look.appearance.trim() : ''
-                if (appearance) fullPrompt = `角色外貌：${appearance}\n画面要求：${fullPrompt}`
-                const selected = Array.isArray(look.references)
-                  ? look.references
-                  : look.image
-                    ? [{ image: look.image, note: '' }]
-                    : []
-                selectedCount = selected.length
-                const limit = await gen.referenceLimit()
-                if (selected.length && !limit)
-                  return {
-                    ok: false,
-                    message: '当前服务无法使用人设参考图，请开启参考图或切换服务。',
-                  }
-                if (extraRefs.length && (!selected.length || limit < extraRefs.length + 1))
-                  return {
-                    ok: false,
-                    message: '合照需要可用的人设图，以及能同时接收人设图和用户照片的接口。',
-                  }
-                references = [
-                  ...selected.slice(0, limit - extraRefs.length),
-                  ...extraRefs.map((image) => ({ image, note: '用户提供的参考图' })),
-                ]
-                if (selected.length > references.length && references.length)
-                  fallback = `当前服务最多支持 ${limit} 张参考图，已使用所选图片中的前 ${references.length} 张。`
-                else if (!references.length && appearance)
-                  fallback = '本次未使用人设图，仅按外貌文字生成，形象一致性有限。'
-              } else {
-                if (reference) references = [{ image: reference, note: '' }]
-                for (const buf of extraRefs)
-                  if (!reference || buf !== reference) references.push({ image: buf, note: '' })
-                if (references.length) {
-                  const limit = await gen.referenceLimit()
-                  if (limit === 0)
-                    return { ok: false, message: '当前接口无法使用原图，请选择支持参考图的接口。' }
-                  if (references.length > limit) {
-                    return {
-                      ok: false,
-                      message: '当前服务最多支持 ' + limit + ' 张参考图，请减少图片后再试。',
-                    }
-                  }
                 }
               }
               const generate = () => {
@@ -536,12 +556,13 @@ export function apply(ctx, config) {
               }
               if (fallback) out.message += '\n' + fallback
               if (self) {
+                const usedPersona = Math.max(0, references.length - extraRefs.length)
                 out.referenceCount = references.length
                 out.selectedReferenceCount = selectedCount
-                if (references.length && extraRefs.length)
+                if (usedPersona && extraRefs.length)
                   out.message += '\n本次已同时使用人设图和用户参考图。'
-                else if (references.length)
-                  out.message += `\n本次实际使用 ${references.length} 张人设图作为参考。`
+                else if (usedPersona)
+                  out.message += `\n本次实际使用 ${usedPersona} 张人设图作为参考。`
               }
               if (bufs.length > 1) out.message += `\n这次一共画了 ${bufs.length} 张。`
               if (animated) {

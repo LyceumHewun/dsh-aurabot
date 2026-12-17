@@ -197,13 +197,13 @@ test('语音过滤器覆盖自动转语音、主动要求和多发言者，未�
     segmentsOf(s.calls).map((x) => x.type),
     ['text', 'text', 'text', 'text'],
   )
-  await s.hub.deliver('private:2#qq/adapter-onebot', '可以发语音', {})
+  await s.hub.deliver('private:2#qq/adapter-onebot', '可以发语音', { wantVoice: true })
   assert.equal(segmentsOf(s.calls).at(-1).type, 'record')
 })
 
 test('普通回复照旧加戏：同样配置下会转语音', async (t) => {
   const s = setup(t)
-  await s.hub.deliver('private:1#qq/adapter-onebot', '一句短话', {})
+  await s.hub.deliver('private:1#qq/adapter-onebot', '一句短话', { wantVoice: true })
   const types = segmentsOf(s.calls).map((x) => x.type)
   assert.ok(types.includes('record'), '对照组：不标 interim 时该转成语音：' + JSON.stringify(types))
 })

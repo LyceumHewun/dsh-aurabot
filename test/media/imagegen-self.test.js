@@ -498,4 +498,45 @@ test('仅外部文生图就绪时拒绝丢失人设图，不读取无法发送�
   assert.equal(out.ok, false)
   assert.match(out.message, /参考图/)
   assert.equal(seen.length, 0)
+  assert.equal(s.notices.length, 0)
+})
+
+test('未启用人设图但有外貌文字时允许结合用户参考图一次生成，且校验失败不发 notice', async (t) => {
+  sandbox(t)
+  const requests = []
+  t.mock.method(globalThis, 'fetch', async (_url, init) => {
+    requests.push(init.body)
+    return response()
+  })
+  const userImage = Buffer.concat([PNG, Buffer.from([7])])
+  const s = setup(cfgOf(), { look: { appearance: '蓝色短发', references: [] }, userImage })
+  const out = await s.tool.execute({
+    prompt: '按动作画我',
+    notice: '好 我按这个动作画',
+    image: 'self',
+    images: ['last'],
+  })
+  assert.equal(out.ok, true, out.message)
+  assert.equal(requests.length, 1)
+  assert.equal(s.notices.length, 1)
+  assert.match(out.message, /仅按外貌文字结合参考图生成/)
+  assert.doesNotMatch(out.message, /同时使用人设图/)
+  assert.match(requests[0].get('prompt'), /蓝色短发/)
+  const sentFiles = await Promise.all(
+    requests[0].getAll('image').map(async (file) => Buffer.from(await file.arrayBuffer())),
+  )
+  assert.deepEqual(sentFiles, [userImage])
+
+  const single = setup(cfgOf({ model: 'dall-e-2' }), {
+    look: { references: [{ image: PNG, note: '常服' }] },
+    userImage,
+  })
+  const fail = await single.tool.execute({
+    prompt: '合照',
+    notice: '先别发出去',
+    image: 'self',
+    images: ['msg:123:1'],
+  })
+  assert.equal(fail.ok, false)
+  assert.equal(single.notices.length, 0)
 })

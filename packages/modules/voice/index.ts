@@ -91,6 +91,7 @@ export function apply(ctx, config) {
   const edgeInstalled = () => checkEdge(ctx.python)
   const { server: http } = ctx
   const local = ctx.get('local-scripts')
+  const mood = ctx.lazy?.('mood')
 
   const isSpeakOptionsBag = (value: unknown): value is SpeakOptions =>
     Boolean(
@@ -104,6 +105,28 @@ export function apply(ctx, config) {
     typeof ctx.configForBot === 'function'
       ? ctx.configForBot(bot)
       : configForBot(ctx.root.config, 'voice', bot)
+
+  ctx.on?.('prompt', (content, info) => {
+    if (!info?.chat || info.chat.kind === 'system' || !Array.isArray(content)) return content
+    const target = info.target
+    const voiceCfg = readVoiceConfig(target ?? info.chat)
+    const chance = Number(voiceCfg?.autoChance) || 0
+    if (!voiceCfg?.enabled || chance <= 0) return content
+    if (target?.botId && target?.platform && target?.type) {
+      const bot = ctx.bots?.get?.(target.botId, target.platform)
+      if (bot?.supports && !bot.supports('voice', target.type)) return content
+    }
+    const rawMood = mood?.effects?.(target ?? info.chat)?.voice
+    const moodFactor = rawMood != null && Number.isFinite(Number(rawMood)) ? Number(rawMood) : 1
+    if (Math.random() >= chance * moodFactor) return content
+    const maxChars = Math.max(10, Number(voiceCfg.autoMaxChars) || 80)
+    const cue = `【本轮语音建议】本轮适合发一条语音；如回复内容适合口语朗读（建议不超过 ${maxChars} 字、不含代码或链接），请优先把主要回复写进 <voice>...</voice> 里。`
+    if (info.chat.chatId && typeof ctx.reminder?.turn === 'function') {
+      ctx.reminder.turn(info.chat.chatId, cue)
+      return content
+    }
+    return [{ type: 'text', text: cue }, ...content]
+  })
 
   async function speak(text: string, voiceOrOpts?: any, opts: SpeakOptions = {}) {
     const options: SpeakOptions = isSpeakOptionsBag(voiceOrOpts)

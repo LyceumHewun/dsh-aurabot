@@ -319,19 +319,6 @@ export function createDeliver(deps: DeliverDeps) {
         items = [{ kind: 'voice', value: spoken }, ...items.filter((i) => i.kind !== 'text')]
     }
 
-    const texts = items.filter((i) => i.kind === 'text')
-    if (
-      !interim &&
-      !hasCodeBlock &&
-      !hasExplicitQuote &&
-      allowVoice() &&
-      items.length === texts.length &&
-      texts.length > 0
-    ) {
-      const all = joinSpoken(texts.map((t) => t.value))
-      if (all.length <= voiceCfg.autoMaxChars && Math.random() < voiceCfg.autoChance * mood().voice)
-        items = [{ kind: 'voice', value: all }]
-    }
     items = limitReplyStickers(items)
     const inGroup = isSharedRoom(chatId)
 
@@ -358,6 +345,7 @@ export function createDeliver(deps: DeliverDeps) {
       !(inGroup && items.length >= 2) &&
       allowReplySticker()
     ) {
+      const texts = items.filter((i) => i.kind === 'text')
       const pick = stickers.pickForReply(texts.map((t) => t.value).join(' '))
       if (pick) items.push({ kind: 'sticker', value: pick })
     }
