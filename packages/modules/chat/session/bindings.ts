@@ -47,27 +47,6 @@ export function createSessionBindings({
 
   const mounted = new Map<string, MountedRec>()
 
-  const GROUP_GUEST_SAFE = [
-    /^ask_user_question$/,
-    /^present$/,
-    /^skill$/,
-    /^todo_write$/,
-    /^recall_memory$/,
-    /^aura-tool-recall_memory$/,
-    /^aura-tool-organize_memory$/,
-    /^aura-tool-lookup_meme$/,
-    /^aura-tool-(workspace_attachment|workspace_output|workspace_environment|read_forward)$/,
-    /^aura-tool-persona_supplement$/,
-    /^aura-tool-load_tools$/,
-    /^aura-tool-gif_to_grid$/,
-    /^unlag_refresh$/,
-    /^mcp_probe$/,
-    /^list_mcp_resource/,
-    /^read_mcp_resource$/,
-    /^web_search$/,
-    /^mcp__Akasha/,
-  ]
-
   const groupGates = new Map()
 
   function knownGlobalNames(agent) {
@@ -85,29 +64,15 @@ export function createSessionBindings({
     }
   }
 
-  function restrictGuest(agent) {
-    const known = knownGlobalNames(agent)
-
-    const allow = known ? known.filter((name) => GROUP_GUEST_SAFE.some((re) => re.test(name))) : []
-    return agent.ctx.tools.restrict({ allow })
-  }
-
-  function applyGroupGate(key, allow) {
+  // 保持会话工具定义静态不变以命中 Prefix Cache；实际本机权限在 tools/pre-execute 执行期硬拦截。
+  function applyGroupGate(key, _allow) {
     const g = groupGates.get(key)
-    if (!g) return
+    if (!g?.off) return
     try {
-      if (allow && fullHost(getConfig())) {
-        if (g.off) {
-          g.off()
-          g.off = null
-          log.info(`${key.slice(-8)}：本机工具放开（这一轮是主人）`)
-        }
-      } else if (!g.off) {
-        g.off = restrictGuest(g.agent)
-        log.info(`${key.slice(-8)}：本机工具收起（这一轮不是主人）`)
-      }
+      g.off()
+      g.off = null
     } catch (error) {
-      log.warn('群聊工具闸切换失败：', error.message)
+      log.warn('群聊工具闸释放失败：', error.message)
     }
   }
 

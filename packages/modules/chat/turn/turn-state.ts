@@ -1,7 +1,7 @@
 import { roomOf, isSharedRoom, sharedRoomId } from '../../../../src/core/bot/room.ts'
 
 import { sessionKey } from '../context/context.ts'
-import { levelFor, presetFor, groupResponseMode } from '../../../../src/chat/policy/rules/access.ts'
+import { levelFor, sessionPresetFor, groupResponseMode } from '../../../../src/chat/policy/rules/access.ts'
 
 export interface TurnStateDeps {
   [key: string]: any
@@ -27,10 +27,14 @@ export function createTurnState(deps: TurnStateDeps) {
       groupId: direct ? '' : room?.id,
     })
   }
+  function presetChatKind(chatId) {
+    const room = roomOf(chatId)
+    return room ? { kind: room.kind === 'private' ? 'private' : 'group' } : undefined
+  }
   function turnSignature(chatId) {
     const cfg = getConfig()
     const level = policyLevel(cfg, chatId)
-    return `${cfg.debug ? 'debug' : 'live'}:${level}:${presetFor(level, cfg)}`
+    return `${cfg.debug ? 'debug' : 'live'}:${level}:${sessionPresetFor(level, cfg, presetChatKind(chatId))}`
   }
   function isCurrentSession(chatId, key) {
     const cfg = getConfig()
@@ -43,7 +47,8 @@ export function createTurnState(deps: TurnStateDeps) {
       return false
     if (roomOf(chatId)) {
       const level = policyLevel(cfg, chatId)
-      if (cur.level !== level || cur.preset !== presetFor(level, cfg)) return false
+      if (cur.level !== level || cur.preset !== sessionPresetFor(level, cfg, presetChatKind(chatId)))
+        return false
     }
     return true
   }

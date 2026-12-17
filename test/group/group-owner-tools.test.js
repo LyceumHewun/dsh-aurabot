@@ -1,7 +1,15 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { groupOwnerTools, levelFor, presetFor } from '../../src/chat/policy/rules/access.ts'
+import {
+  canUseHostTools,
+  groupOwnerTools,
+  HOST_SAFE_TOOLS,
+  isHostTool,
+  levelFor,
+  presetFor,
+  sessionPresetFor,
+} from '../../src/chat/policy/rules/access.ts'
 import { normalize, DEFAULTS } from '../../src/core/config/index.ts'
 import { rulesText } from '../../src/persona/personas.ts'
 import { readClientSource } from '../helpers/client-source.js'
@@ -129,21 +137,13 @@ test('接线契约：preset、人格变量、闸门、面板开关都在', () =>
   const hub = hubSource()
   assert.ok(
     hub.includes('applyGroupGate(key, turnSendersAllOwner(sessionId, st))'),
-    'pushToSession 没按发言人开合',
+    'pushToSession 保留调用兼容',
   )
-  assert.ok(hub.includes('const GROUP_GUEST_SAFE'), '非主人那一轮要有能力白名单')
-  assert.ok(hub.includes('restrict({ allow })'), '闸门要用 allow 白名单收工具')
-  assert.ok(hub.includes('knownGlobalNames(agent)'), '要按宿主真实工具名裁剪白名单')
+  assert.ok(!hub.includes('restrict({ allow })'), '不再通过动态 restrict 收放工具而打碎前缀缓存')
 
-  assert.ok(hub.includes('known global tools?\\s*[:：]'), '探测正则要匹配宿主原文格式')
-  assert.ok(hub.includes('return null'), '问不出工具名时要能降级')
-  assert.ok(!hub.includes('GROUP_TOOL_DENY'), 'deny 名单已废弃，别再引回来')
-  const safeLine = /GROUP_GUEST_SAFE = \[([\s\S]*?)\]\r?\n/.exec(hub)
-  assert.ok(safeLine, '没找到 GROUP_GUEST_SAFE 定义')
-  const patterns = [...safeLine[1].matchAll(/\/((?:\\.|[^/\\])+)\//g)].map((m) => new RegExp(m[1]))
-  assert.ok(patterns.length >= 5, '白名单正则没解析出来')
   const dangerous = [
     'bash',
+    'pwsh',
     'read',
     'write',
     'edit',
@@ -165,22 +165,21 @@ test('接线契约：preset、人格变量、闸门、面板开关都在', () =>
     'mcp__fastctx__replace',
     'mcp__fastctx__inspect_local_file',
   ]
-  for (const bad of dangerous)
-    assert.ok(!patterns.some((re) => re.test(bad)), `白名单不能匹配 ${bad}`)
+  for (const bad of dangerous) {
+    assert.ok(!HOST_SAFE_TOOLS.some((re) => re.test(bad)), `白名单不能匹配 ${bad}`)
+    assert.equal(isHostTool(bad), true, `isHostTool 必须识别 ${bad}`)
+  }
 
   for (const ok of [
     'todo_write',
     'ask_user_question',
     'recall_memory',
     'web_search',
+    'aura-tool-draw_image',
     'mcp__AkashaTerminal_mihoyoAll__akasha_search',
   ]) {
-    assert.ok(
-      patterns.some((re) => re.test(ok)),
-      `白名单应当留下 ${ok}`,
-    )
+    assert.equal(isHostTool(ok), false, `安全或插件工具不应被判定为本机高危工具：${ok}`)
   }
-  assert.ok(hub.includes("level === 'group-full'"), 'mount 没给 group-full 登记闸门')
 
   const client = readClientSource()
   assert.ok(client.includes("f.choices('group.ownerTools'"), '面板缺 group.ownerTools 选择')
@@ -188,7 +187,72 @@ test('接线契约：preset、人格变量、闸门、面板开关都在', () =>
   assert.ok(client.includes("f.list('group.ownerToolsGroups'"), '面板缺 ownerToolsGroups 列表')
 })
 
-test('闸门：群里非主人说话时本机工具被收走', async () => {
+test('sessionPresetFor 与 canUseHostTools：所有非 chat 会话静态挂全工具，执行期仅放行主人与 4 级以上管理员', () => {
+  const base = normalize({
+    owners: [
+      { platform: 'qq', botId: 'bot1', userId: '10001', role: 5 },
+      { platform: 'qq', botId: 'bot1', userId: '10002', role: 4 },
+    ],
+    allow: { groups: ['100200300'] },
+    longTasks: false,
+    group: { ownerTools: 'owner' },
+  })
+  assert.equal(sessionPresetFor('social', base, { kind: 'private' }), 'aurabot-group-owner')
+  assert.equal(sessionPresetFor('social', { ...base, longTasks: true }, { kind: 'private' }), 'aurabot-group-owner')
+  assert.equal(sessionPresetFor('social', base, { kind: 'group' }), 'aurabot-group-owner')
+  assert.equal(sessionPresetFor('full', base, { kind: 'private' }), 'aurabot-private')
+  assert.equal(sessionPresetFor('social', { ...base, ownerLevel: 'chat' }, { kind: 'group' }), 'aurabot-social')
+
+  // 群聊 ownerTools='owner' 或 'members'：4 级管理员与 5 级主人可用，1~3 级拦截
+  for (const mode of ['owner', 'members']) {
+    const cfg = cfgWith({ ownerTools: mode })
+    assert.equal(canUseHostTools(cfg, { kind: 'group', groupId: '100200300', rank: 5 }), true)
+    assert.equal(canUseHostTools(cfg, { kind: 'group', groupId: '100200300', rank: 4 }), true)
+    assert.equal(canUseHostTools(cfg, { kind: 'group', groupId: '100200300', rank: 3 }), false)
+    assert.equal(canUseHostTools(cfg, { kind: 'group', groupId: '100200300', rank: 1 }), false)
+  }
+
+  // 群聊 ownerTools='off'：所有人均不可用本机工具
+  const offCfg = cfgWith({ ownerTools: 'off' })
+  assert.equal(canUseHostTools(offCfg, { kind: 'group', groupId: '100200300', rank: 5 }), false)
+  assert.equal(canUseHostTools(offCfg, { kind: 'group', groupId: '100200300', rank: 4 }), false)
+
+  // 私聊：必须私聊对端 ID 与主人或 4 级以上用户一致，且发言人匹配
+  assert.equal(
+    canUseHostTools(base, { kind: 'private', platform: 'qq', botId: 'bot1', userId: '10001', rank: 5, peerRank: 5, senders: ['10001'] }),
+    true,
+  )
+  assert.equal(
+    canUseHostTools(base, { kind: 'private', platform: 'qq', botId: 'bot1', userId: '10002', rank: 4, peerRank: 4, senders: ['10002'] }),
+    true,
+  )
+  assert.equal(
+    canUseHostTools(base, { kind: 'private', platform: 'qq', botId: 'bot1', userId: '10003', rank: 4, peerRank: 4, senders: ['10003'] }),
+    true,
+    '动态授权的 4 级管理员私聊 ID 一致时放行',
+  )
+  assert.equal(
+    canUseHostTools(base, { kind: 'private', platform: 'qq', botId: 'bot1', userId: '99999', rank: 4, peerRank: 1, senders: ['99999'] }),
+    false,
+    '私聊人 ID 非主人且非 4 级用户时拦截',
+  )
+  assert.equal(
+    canUseHostTools(base, { kind: 'private', platform: 'qq', botId: 'bot1', userId: '10001', rank: 5, peerRank: 5, senders: ['99999'] }),
+    false,
+    '发言人与私聊人 ID 不一致时拦截',
+  )
+  assert.equal(
+    canUseHostTools(base, { kind: 'private', platform: 'qq', botId: 'bot1', userId: '', rank: 5, peerRank: 5 }),
+    false,
+    '缺少私聊人 ID 时拦截',
+  )
+  assert.equal(
+    canUseHostTools(base, { kind: 'private', platform: 'qq', botId: 'bot1', userId: '99999', rank: 1, peerRank: 1 }),
+    false,
+  )
+})
+
+test('闸门静态化：群里非主人说话也不再动态收走工具 schema，保持前缀稳定', async () => {
   const { mkdtempSync } = await import('node:fs')
   const { tmpdir } = await import('node:os')
   const { join } = await import('node:path')
@@ -227,72 +291,13 @@ test('闸门：群里非主人说话时本机工具被收走', async () => {
   })
   const agent = fake.agents.get([...fake.agents.keys()].pop())
   assert.ok(agent, '群会话没建起来')
-  assert.ok(agent.guestLocked > 0, '非主人那一轮必须把全局工具整层收走（allow: []）')
+  assert.equal(agent.guestLocked, 0, '不再动态收走 tools[]，由 tools/pre-execute 执行期拦截')
 
   const sid = [...fake.agents.keys()].pop()
   hub.simulateTurn(sid, [OWNER])
-  assert.equal(hub.turnSendersAllOwner(sid), true, '全是主人时应当放开')
+  assert.equal(hub.turnSendersAllOwner(sid), true, '全是主人时应当识别为全主人')
   hub.simulateTurn(sid, [OWNER, OTHER])
-  assert.equal(hub.turnSendersAllOwner(sid), false, '掺了别人就要收紧')
+  assert.equal(hub.turnSendersAllOwner(sid), false, '掺了别人时识别为非全主人')
   hub.simulateTurn(sid, [OTHER])
-  assert.equal(hub.turnSendersAllOwner(sid), false, '只有别人时收紧')
-})
-
-test('工具闸：新会话第一条消息就按说话人判定（首轮不再被锁成「不是主人」）', async () => {
-  const { mkdtempSync } = await import('node:fs')
-  const { tmpdir } = await import('node:os')
-  const { join } = await import('node:path')
-  process.env.AURABOT_WORKSPACE = mkdtempSync(join(tmpdir(), 'aurabot-group-tools-first-'))
-  const { createFakeDsh } = await import('../helpers/fake-dsh.js')
-  const { createHub } = await import('../helpers/hub.js')
-
-  const OWNER = '10001'
-  const OTHER = '30003'
-  const G = '100200300'
-  const cfg = normalize({
-    owners: [{ platform: 'qq', userId: String(OWNER) }],
-    allow: { groups: [G] },
-    longTasks: false,
-    group: { ownerTools: 'owner' },
-  })
-  const chat = {
-    kind: 'group',
-    chatId: `group:${G}#qq/adapter-onebot`,
-    groupId: G,
-    userId: OWNER,
-    nickname: '主人',
-  }
-  const build = () => {
-    const fake = createFakeDsh({ brain: () => '好' })
-    const log = { info() {}, warn() {}, debug() {}, error() {} }
-    const hub = createHub({
-      dsh: fake.ctx,
-      getConfig: () => cfg,
-      log,
-      onebot: { call: async () => ({}) },
-      buildTools: () => [],
-    })
-    return { fake, hub }
-  }
-
-  const first = build()
-  await first.hub.pushToSession(chat, [{ type: 'text', text: 'pwd' }], OWNER, { queryText: 'pwd' })
-  assert.equal(
-    first.fake.agents.get([...first.fake.agents.keys()].pop())?.guestLocked,
-    0,
-    '主人说第一句就该有工具',
-  )
-
-  const second = build()
-  await second.hub.pushToSession(
-    { ...chat, userId: OTHER, nickname: '路人' },
-    [{ type: 'text', text: 'pwd' }],
-    OTHER,
-    { queryText: 'pwd' },
-  )
-  assert.equal(
-    second.fake.agents.get([...second.fake.agents.keys()].pop())?.guestLocked,
-    1,
-    '陌生人的第一句必须照旧锁住',
-  )
+  assert.equal(hub.turnSendersAllOwner(sid), false, '只有别人时识别为非全主人')
 })

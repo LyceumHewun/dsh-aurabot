@@ -13,7 +13,7 @@ import {
 import { mkdirSync } from 'node:fs'
 import { grantOwner } from '../../../../src/core/runtime/workspace-move.ts'
 import { selfName, personaScope } from '../../../../src/persona/personas.ts'
-import { presetFor, levelFor } from '../../../../src/chat/policy/rules/access.ts'
+import { sessionPresetFor, levelFor } from '../../../../src/chat/policy/rules/access.ts'
 import { SESSION_BACKOFF } from '../../../../src/chat/session-backoff.ts'
 import { createSessionModels } from './models.ts'
 
@@ -94,7 +94,7 @@ export function createSessionManager({
   function presetForChat(chat, level) {
     const cfg = getConfig()
     const wanted = chat.noTools ? '' : String(chat.presetId || '').trim()
-    return wanted && cfg.ext?.autotelic?.presetIdOverride ? wanted : presetFor(level, cfg, chat)
+    return wanted && cfg.ext?.autotelic?.presetIdOverride ? wanted : sessionPresetFor(level, cfg, chat)
   }
 
   const systemChatId = (name, taskKey = '') => {

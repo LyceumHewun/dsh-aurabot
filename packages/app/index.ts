@@ -62,7 +62,11 @@ import {
 } from '../../src/core/config/workspace.ts'
 import { createPersonaMemoryRuntime } from './runtime/persona-memory.ts'
 import { realWorkspace } from '../../src/core/runtime/workspace-move.ts'
-import { checkAllowed, groupOwnerTools } from '../../src/chat/policy/rules/access.ts'
+import {
+  canUseHostTools,
+  checkAllowed,
+  isHostTool,
+} from '../../src/chat/policy/rules/access.ts'
 import { fullHost, permits } from '../../src/core/config/permissions.ts'
 import { canDelegate, commandKey } from '../../src/chat/policy/rules/delegation.ts'
 import { localMediaServices } from '../../src/local/services.ts'
@@ -805,23 +809,37 @@ function startAuraBot(ctx) {
           const cfg = getConfig()
           const owner = hub.turnSendersAllOwner?.(sid)
           const rank = hub.turnAuthority?.(sid) || (owner ? 5 : 0)
-          const host =
-            owner &&
-            rank === 5 &&
-            fullHost(cfg) &&
-            (room.kind === 'private'
-              ? cfg.ownerLevel === 'full'
-              : groupOwnerTools(cfg, { kind: 'group', groupId: room.id }) !== 'off')
+          const peerRank =
+            room.kind === 'private'
+              ? directory.level({
+                  platform: room.platform,
+                  botId: room.botId,
+                  kind: 'user',
+                  id: room.id,
+                })
+              : undefined
+          const host = canUseHostTools(cfg, {
+            kind: room.kind,
+            groupId: room.id,
+            userId: room.kind === 'private' ? room.id : undefined,
+            platform: room.platform,
+            botId: room.botId,
+            rank,
+            peerRank,
+            senders: hub.turnSenders?.(sid),
+          })
+          const toolName = String(exec.name || '')
+          if (!host && isHostTool(toolName))
+            return {
+              kind: 'deny',
+              reason: '本轮发言者没有本机工具权限（仅限主人及 4 级以上管理员）。',
+            }
           if (
-            (!host &&
-              /^(bash|pwsh|read|write|edit|glob|grep|read_file|write_file|edit_file|apply_patch|spawn_teammate|spawn_agent|list_directory|list_files|search_files)$/.test(
-                exec.name,
-              )) ||
-            (exec.name === 'web_search' &&
-              (!permits(cfg, rank, 'web') ||
-                (owner && room.kind === 'private' && cfg.ownerLevel === 'chat')))
+            toolName === 'web_search' &&
+            (!permits(cfg, rank, 'web') ||
+              (owner && room.kind === 'private' && cfg.ownerLevel === 'chat'))
           )
-            return { kind: 'deny', reason: '本轮发言者没有对应的本机或网页操作权限。' }
+            return { kind: 'deny', reason: '本轮发言者没有网页搜索权限。' }
         }
         return dangerGuard.preExecute(exec, next)
       })
