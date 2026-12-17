@@ -152,6 +152,7 @@ test('合照同时传递当前人格图和请求者照片，单图接口给出�
   const result = await setup(cfgOf(), options).tool.execute(input)
   assert.equal(result.ok, true, result.message)
   const files = requests[0].getAll('image[]')
+  assert.match(requests[0].get('prompt'), /【全新构图重绘】参考图 1仅用于提取人物.*以「画面要求」及参考图 2为准重新绘制/)
   assert.deepEqual(
     await Promise.all(files.map(async (file) => Buffer.from(await file.arrayBuffer()))),
     [PNG, userImage],
@@ -289,7 +290,11 @@ test('self 别名：OpenAI edits 收到原图、外貌、构图；发送存图�
     const request = seen.at(-1)
     assert.match(request.url, /images\/edits$/)
     assert.deepEqual(Buffer.from(await request.init.body.get('image').arrayBuffer()), PNG)
-    assert.equal(request.init.body.get('prompt'), '水彩，角色外貌：蓝色短发\n画面要求：海边散步')
+    const actualPrompt = request.init.body.get('prompt')
+    assert.match(actualPrompt, /^水彩，【全新构图重绘】参考图仅用于提取人物/)
+    assert.match(actualPrompt, /画面要求：海边散步/)
+    assert.match(actualPrompt, /蓝色短发/)
+    assert.ok(actualPrompt.indexOf('画面要求：海边散步') < actualPrompt.indexOf('蓝色短发'))
     assert.equal(request.init.body.get('size'), '1024x1536')
   }
   assert.equal(seen.length, 4)
