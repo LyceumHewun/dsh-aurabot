@@ -515,16 +515,17 @@ export function createExtraction(deps: Record<string, any>) {
             : '') +
           (routines.length ? '本群近期重复活动线索（仅说明重复出现，结合原话区分参与和播报，不推断每天）。仅当该发言人本人的内容确实是固定格式的自动播报、且多日规律明确时，在其 people 条目附 automated:true。人类打卡、触发命令、昵称、玩笑、自称或转述都不算证据，存疑省略。\n' + JSON.stringify(routines) + '\n' : '') +
           transcript,
-        maxTokens: 1500,
+        maxTokens: 3000,
+        reasoningEffort: 'off',
         temperature: 0.2,
         ...extra,
       })
     let out = await ask()
 
-    if (!autonomous && !out) out = await ask({ reasoningEffort: 'off', maxTokens: EXTRACT_RETRY_TOKENS })
+    if (!out) out = await ask({ reasoningEffort: 'off', maxTokens: EXTRACT_RETRY_TOKENS })
     let result = parseExtraction(out)
 
-    if (!autonomous && !result && out && /[{[]/.test(out)) {
+    if (!result && out && /[{[]/.test(out)) {
       const retry = await ask({ reasoningEffort: 'off', maxTokens: EXTRACT_RETRY_TOKENS })
       if (retry) {
         out = retry

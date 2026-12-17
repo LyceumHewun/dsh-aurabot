@@ -294,8 +294,7 @@ test('self 别名：OpenAI edits 收到原图、外貌、构图；发送存图�
   }
   assert.equal(seen.length, 4)
   assert.equal(s.sent.length, 4)
-  assert.equal(s.events.length, 4)
-  assert.match(s.events[0].text, /参考了一张图/)
+  assert.equal(s.events.length, 0)
 })
 
 test('能力矩阵与拒绝丢失人设图：custom、Codex、img2img 关闭、本地旧脚本', async (t) => {

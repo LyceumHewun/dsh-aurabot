@@ -60,7 +60,7 @@ function setup(answer) {
 }
 
 test('模型没写出东西：关掉思考、预算放到 16000 再问一次', async () => {
-  const { mem, calls } = setup((n, effort) => (effort === 'off' ? '[]' : ''))
+  const { mem, calls } = setup((n) => (n >= 3 ? '[]' : ''))
   const r = await mem.consolidate({ includeToday: true })
   assert.equal(r.ok, true, r.message)
   assert.deepEqual(calls.at(-1), { reasoningEffort: 'off', maxTokens: 16000 })
@@ -107,19 +107,19 @@ test('手动整理：限流不算坏格式，恢复后同一批仍能入库', as
   )
 })
 
-test('自主整理空响应或格式错误均只请求一次，原批次仍可手动补齐', async () => {
+test('自主整理空响应或格式错误触发单次重试，失败时回滚 attempted 并在恢复后可再次整理', async () => {
   for (const bad of ['', '{"facts":[']) {
     let answer = bad
     const s = setup(() => answer)
     const room = 'private:2#qq/adapter-onebot'
     assert.equal((await s.mem.organizeMemory(room)).ok, false)
+    assert.equal(s.calls.length, 2)
+    assert.deepEqual(s.calls.at(-1), { reasoningEffort: 'off', maxTokens: 16000 })
     const restarted = s.make()
     await restarted.tick()
-    await restarted.organizeMemory(room)
-    assert.equal(s.calls.length, 1)
     answer = '{"facts":[{"text":"阿花喜欢画画","speaker":"2","about_qq":"2"}]}'
-    await restarted.consolidate({ includeToday: true })
-    assert.equal(s.calls.length, 2)
+    assert.equal((await restarted.organizeMemory(room)).ok, true)
+    assert.equal(s.calls.length, 3)
     assert.ok(restarted.list('').some((m) => m.text === '阿花喜欢画画'))
   }
 })

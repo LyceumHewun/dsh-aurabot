@@ -755,9 +755,11 @@ export function createConsolidation(deps: Record<string, any>, shared: Consolida
       const valid = () => enabledForReview() && (!fallback || getConfig().memory.reviewFallback) && version === shared.forgetVersion()
       if (!valid()) return { ok: false, message: '记忆设置或聊天内容已变化' }
       shared.refresh?.()
+      const prevAttempted = new Map<string, number | undefined>()
       const reserved = await reserveBatch('extract', (state) => {
         if (fallback && Date.now() - Math.max(state.reviewAttemptAt || 0, state.lastConsolidate?.at || 0) < 6 * 3600_000)
           throw Error('已有其他任务整理了记忆')
+        prevAttempted.clear()
         state.reviewAttemptAt = Date.now()
         state.processed ??= {}
         for (const [day, entries] of byDay) {
@@ -766,6 +768,7 @@ export function createConsolidation(deps: Record<string, any>, shared: Consolida
             saved && typeof saved === 'object' ? saved : { offset: 0, end: 0, chats: {} }
           if (progress.attempted?.[chatId] > entries[0].index || progress.offset > entries[0].index)
             throw Error('本批已有处理记录')
+          prevAttempted.set(day, progress.attempted?.[chatId])
           progress.attempted = { ...progress.attempted, [chatId]: entries.at(-1).index + 1 }
           state.processed[day] = progress
         }
@@ -809,7 +812,23 @@ export function createConsolidation(deps: Record<string, any>, shared: Consolida
         checkpoint,
         true,
       )
-      if (!result.ok) return { ok: false, message: '本次整理失败，保留原记录，本轮无需重试' }
+      if (!result.ok) {
+        await persist(() => {
+          const state = load()
+          for (const [day, entries] of byDay) {
+            const progress = state.processed?.[day]
+            const expected = entries.at(-1).index + 1
+            if (!progress?.attempted || progress.attempted[chatId] !== expected) continue
+            const next = { ...progress.attempted }
+            const prev = prevAttempted.get(day)
+            if (prev === undefined) delete next[chatId]
+            else next[chatId] = prev
+            progress.attempted = next
+          }
+          save(state)
+        }).catch(() => {})
+        return { ok: false, message: '本次整理失败，保留原记录，本轮无需重试' }
+      }
       return { ok: true, added: result.added, message: '已整理当前会话的新发言' }
     } finally {
       busy = false

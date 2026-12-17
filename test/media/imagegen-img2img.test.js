@@ -488,7 +488,7 @@ function drawTool(cfg, overrides = {}) {
   }
 }
 
-test('draw_image 的 image 可选；quote 来源传递；沿用发送、存盘、经历和 seeOwn', async (t) => {
+test('draw_image 的 image 可选；quote 来源传递；沿用发送、存盘和 seeOwn，不向记忆插画画事件', async (t) => {
   const dir = sandbox(t),
     cfg = config({ seeOwn: false })
   const s = drawTool(cfg)
@@ -502,14 +502,12 @@ test('draw_image 的 image 可选；quote 来源传递；沿用发送、存盘�
   assert.equal(s.sent[0][1][0].attrs.url, 'base64://' + OTHER.toString('base64'))
   assert.deepEqual(readFileSync(out.path), OTHER)
   assert.equal(readdirSync(join(dir, 'imagegen')).length, 1)
-  assert.match(s.events[0].text, /^参考了一张图画了/)
-  assert.equal(s.events[0].about, OWNER)
-  assert.deepEqual(s.events[0].tags, ['画画'])
+  assert.equal(s.events.length, 0)
   assert.equal(out.image, undefined)
   assert.doesNotMatch(out.message, /已保存到本机/)
   const plain = await s.tool.execute({ prompt: '新画' })
   assert.equal(plain.ok, true)
-  assert.match(s.events[1].text, /^按提示词画了一张图/)
+  assert.equal(s.events.length, 0)
   assert.equal(s.generated[1].args.image, undefined)
 })
 

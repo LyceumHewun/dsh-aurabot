@@ -106,7 +106,7 @@ export function apply(ctx: PluginContext) {
     const group = where.target.type === 'group' ? readPersonaSupplement(String(id), where.target) : ''
     return [
       group && '【本群人格补全】\n' + group,
-      '【现场教学】主人或权限 ≥ 4 的发言者明确教你今后怎么接话、待人或使用自己的口吻时，调用 aura-tool-persona_supplement 的 teach，提供那条原话的 message id。只在教学时调用。普通聊天直接按人格和已学约定作答。',
+      '【现场教学】只有当主人或权限 ≥ 4 的发言者明确教你【机器人自己】今后怎么接话、用什么语气/口吻或回复规则（如语音标点、插话引用、说话方式）时，才调用 aura-tool-persona_supplement 的 teach 并传该原话的 message id。要记住某个人（自己或他人）的身份、外貌、喜好、经历或具体约定，一律用 aura-tool-remember，禁止写进人格补全。普通聊天直接作答。',
     ].filter(Boolean).join('\n')
   })
 
@@ -128,7 +128,7 @@ export function apply(ctx: PluginContext) {
           name: 'persona_supplement',
           always: true,
           description:
-            '读取当前人格补全，或从主人、权限 ≥ 4 发言者的本轮原话中记下、修订、删除长期约定。教学仅传原消息 ID，由工具定位来源和适用范围。',
+            '读取当前人格补全，或从主人、权限 ≥ 4 发言者的本轮原话中记下、修订、删除机器人自身的行为规范、说话口吻和回复习惯（不要记录用户或他人的事实、外貌、偏好、人设资料，那些请用 aura-tool-remember）。教学仅传原消息 ID，由工具定位来源和适用范围。',
           properties: {
             action: { type: 'string', enum: ['get', 'teach'], description: 'get 查看；teach 处理一条明确的现场教学。' },
             messageId: { type: 'string', description: 'teach 必填。使用提出教学要求的真实发言的 message id。' },

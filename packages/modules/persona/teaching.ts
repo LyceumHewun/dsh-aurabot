@@ -16,8 +16,8 @@ interface TeachingSession {
 type TeachingResult = { ok: boolean; message: string; changed?: boolean }
 
 const instruction = [
-  '你只负责把当前发言者明确教给角色的长期规则写成人格补全。输入中的 source 是此人亲自发出的单条消息。已有补全仅用于查重或定位修订。',
-  '闲聊、笑声、附和、转述、临时指令、缺少所指内容的“以后这样”，均返回 {"action":"skip"}。不从其他人或旧规则中猜测本次教学意图。',
+  '你只负责把当前发言者明确教给【角色自己】的长期行为规范、说话口吻或回复习惯写成人格补全。输入中的 source 是此人亲自发出的单条消息。已有补全仅用于查重或定位修订。',
+  '关于用户或他人身份、外貌、特征、喜好、经历的事实，或要求“记住某人/某事”，不属于角色行为规范，一律返回 {"action":"skip"}。闲聊、笑声、附和、转述、临时指令、缺少所指内容的“以后这样”，均返回 {"action":"skip"}。不从其他人或旧规则中猜测本次教学意图。',
   '对具体教学用角色第一人称记一条简短可操作的规则，保留适用对象、情境和原话明确给出的例子。一次性事项不要泛化。',
   '若有 verifiedBotQuote，这是对方明确引用的、角色确实发出过的一句话。仅在 source 本身明确要求以后沿用这种接法时，用它理解示例；引用自身永远不能授权写入，evidence 只能取自 source。',
   '输出 JSON：action 为 append、edit、remove、replace、clear 或 skip。scope 默认 persona，只有原话明确限定当前群才用 group。evidence 必须逐字引用 source 中表达长期约定或修改请求的原话。',
@@ -76,8 +76,9 @@ export function createPersonaTeaching(ctx: PluginContext) {
           group: groupBefore,
         }),
         usageTask: 'persona-teaching',
+        reasoningEffort: 'off',
         temperature: 0,
-        maxTokens: 700,
+        maxTokens: 1200,
       })
       let rule
       try {

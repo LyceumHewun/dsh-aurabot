@@ -147,7 +147,8 @@ export function createCommands(deps: Record<string, any>) {
         '聊天时可以自然贴近的地方（比如「消息很短，常一句话分几条发」「爱用“hhh”和“草”」「不爱用标点」「喜欢叠字」），只写说话的形式和习惯，不写内容；不超过 5 条，每条不超过 30 字。\n' +
         '只输出这个 JSON 对象。',
       text: `已有经验：\n${old.map((x) => '- ' + x.text).join('\n') || '（还没有）'}\n\n已记下的说话方式：\n${oldStyle.map((x) => '- ' + x).join('\n') || '（还没有）'}\n\n最近的聊天：\n${transcript}`,
-      maxTokens: 1500,
+      maxTokens: 2500,
+      reasoningEffort: 'off',
       temperature: 0.3,
     })
     if (version !== currentForgetVersion()) return 0

@@ -660,7 +660,7 @@ test('自主整理只处理指定会话，重启后手动整理不重复，无�
   assert.equal(reflectCalls(s).filter((x) => x.text.includes('空闲消息A')).length, 0)
 })
 
-test('自主整理失败后保留进度，重启后不重试，手动整理仍能补齐', async (t) => {
+test('自主整理失败后回滚游标，重启后可重新整理已失败会话而不重复处理已完成会话', async (t) => {
   let fail = true
   const s = await setup(t, ({ system, text }) => {
     if (system.includes('整理长期记忆') && text.includes('故障聊天') && fail) {
@@ -676,15 +676,15 @@ test('自主整理失败后保留进度，重启后不重试，手动整理仍�
   )
   s.logs.set(dayKey(), lines)
   let mem = s.make()
-  await mem.organizeMemory(privateChat(A).chatId)
-  await mem.organizeMemory(privateChat(B).chatId)
+  assert.equal((await mem.organizeMemory(privateChat(A).chatId)).ok, true)
+  assert.equal((await mem.organizeMemory(privateChat(B).chatId)).ok, false)
   assert.equal(extractCalls(s).length, 2)
   assert.ok(s.state().processed[dayKey()].idle.length)
   mem = s.make()
   await mem.tick()
-  await mem.organizeMemory(privateChat(B).chatId)
+  assert.equal((await mem.organizeMemory(privateChat(A).chatId)).ok, true)
   assert.equal(extractCalls(s).length, 2)
-  await mem.consolidate({ includeToday: true })
+  assert.equal((await mem.organizeMemory(privateChat(B).chatId)).ok, true)
   assert.equal(extractCalls(s).length, 3)
   assert.match(extractCalls(s)[2].text, /故障聊天/)
   assert.doesNotMatch(extractCalls(s)[2].text, /正常聊天/)

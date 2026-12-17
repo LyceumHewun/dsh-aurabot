@@ -51,7 +51,6 @@ export const tab = 'imagegen'
 export function apply(ctx, config) {
   const hub = ctx.chat
   const local = ctx.get('local-scripts')
-  const memory = ctx.lazy('memory')
 
   const external = ctx.lazy('dsh-image')
   const providers = ctx.get('image-providers')
@@ -507,21 +506,6 @@ export function apply(ctx, config) {
                 .map((item) => savePainting(item, String(prompt || '')))
                 .filter(Boolean)
               for (const path of saved) ctx.logger.debug(`生图已存盘：${path}`)
-              try {
-                const refNote = references.length
-                  ? `参考了${references.length === 1 ? '一张图' : references.length + ' 张图'}画了${bufs.length > 1 ? bufs.length + ' 张' : '一张'}`
-                  : bufs.length > 1
-                    ? `按提示词画了 ${bufs.length} 张`
-                    : '按提示词画了一张图'
-                await memory.addEvent?.({
-                  text: `${refNote}：${String(prompt).slice(0, 120)}（提示词不一定等于实际画面）`,
-                  about: chat.kind === 'private' ? chat.userId : '',
-                  tags: ['画画'],
-                  importance: 0.4,
-                })
-              } catch (error) {
-                ctx.logger.warn('生图已发送，但经历没记下来：', error.message)
-              }
               const seeOwn = ctx.root.config.imageGen.seeOwn !== false
               const img = seeOwn
                 ? await imageToolBlock(ctx.harness, bufs[0], {
