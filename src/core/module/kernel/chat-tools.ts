@@ -3,6 +3,9 @@ import { estimateDefinition, estimateText } from '../../llm/usage/context.ts'
 import type { ModuleRecord } from '../loader.ts'
 import { matchesPluginFilter, supportsPluginFilter } from '../filter.ts'
 import { permits, toolFeature } from '../../config/permissions.ts'
+import { ownerId } from '../../config/owners.ts'
+import { isOwner } from '../../../chat/policy/rules/access.ts'
+import { withSessionOwnerSync } from '../../llm/session-turn.ts'
 
 export const loaderName = withAuraToolPrefix('load_tools')
 const deferredByLoader = new WeakMap<object, ToolDefinition[]>()
@@ -97,24 +100,24 @@ export function createChatTools(getConfig, collect, note) {
     if (map.size > maxRooms) map.delete(map.keys().next().value!)
   }
   function chatTools(where, native = false, options?: Options) {
-    const permitted = (rec: ModuleRecord) => {
+    const permitted = (rec: ModuleRecord, ctxWhere = where, checkActors = true) => {
       if (rec.stopped) return false
       const filter = getConfig().pluginFilters?.[rec.moduleId]
       if (!filter || !supportsPluginFilter(rec.source === 'builtin', rec.def.filter)) return true
-      const t = where.target
-      if (native) return matchesPluginFilter(filter, where.session)
-      const senders = where.actors?.() || []
-      const users = senders.length ? senders : [where.session?.userId]
+      const t = ctxWhere.target
+      if (native) return matchesPluginFilter(filter, ctxWhere.session)
+      const senders = checkActors ? ctxWhere.actors?.() || [] : []
+      const users = senders.length ? senders : [ctxWhere.session?.userId]
       return users.every((userId) =>
         matchesPluginFilter(filter, {
           platform: t?.platform,
-          bot: { id: t?.botId, selfId: where.selfId },
+          bot: { id: t?.botId, selfId: ctxWhere.selfId },
           type: t?.type,
           channelId: t?.id,
           isPrivate: t?.type === 'private',
-          guildId: where.chat?.groupId,
+          guildId: ctxWhere.chat?.groupId,
           userId,
-          authority: where.session?.authority,
+          authority: ctxWhere.session?.authority,
         }),
       )
     }
@@ -148,7 +151,47 @@ export function createChatTools(getConfig, collect, note) {
         )
       })
     }
-    const entries = read()
+    const staticWhereFor = (cfg) => {
+      const isPrivate = where.chat?.kind === 'private'
+      const isOwnerPrivate = isPrivate && (
+        where.level === 'full' ||
+        (Boolean(where.target?.id) && isOwner(cfg, where.target.id, where.target))
+      )
+      const ownerTurn = !isPrivate || isOwnerPrivate
+      const maxRank = ownerTurn ? 5 : 4
+      const syntheticActor = isPrivate
+        ? String(where.target?.id || where.chat?.userId || '0')
+        : String(ownerId(cfg) || where.target?.id || where.chat?.userId || '0')
+      const sourceMessage = () => ({ userId: syntheticActor, authority: maxRank, text: '' })
+      const staticWhere = {
+        ...where,
+        actors: () => [syntheticActor],
+        sourceMessage,
+        session: {
+          bot: where.session?.bot,
+          userId: syntheticActor,
+          messageId: '__static__',
+          platformTurn: true,
+          authority: maxRank,
+          participantRanks: [maxRank],
+          drawingAuthority: maxRank,
+          sourceMessage,
+        },
+      }
+      return { staticWhere, ownerTurn }
+    }
+    const collectStatic = (only?: ModuleRecord): Entry[] => {
+      const cfg = getConfig()
+      const { staticWhere, ownerTurn } = staticWhereFor(cfg)
+      return withSessionOwnerSync(String(where.sessionId ?? ''), () => ownerTurn, () =>
+        collect(
+          staticWhere,
+          native,
+          (rec) => (!only || rec === only) && permitted(rec, staticWhere, false),
+        ),
+      )
+    }
+    const entries = where.chat?.kind === 'system' ? read() : collectStatic()
     if (where.chat?.kind === 'system') return entries.map(e => e.tool)
     const sid = where.sessionId
     const roomId = JSON.stringify([native, sid, where.chat?.chatId, where.target?.platform,
@@ -165,25 +208,17 @@ export function createChatTools(getConfig, collect, note) {
       options?.current?.() !== false
     const lazy = new Map<string, Entry[]>()
     const visible: any[] = []
-    const deferred = ({ rec, tool }: Entry) =>
-      !tool.always && Boolean(tool.summary || rec.toolSummary || rec.def.toolSummary)
-    function guarded({ rec, tool }: Entry, mode: 'resident' | 'loaded' | 'direct') {
+    const deferred = (_entry: Entry) => false
+    function guarded({ rec, tool }: Entry, _mode: 'resident' | 'loaded' | 'direct') {
       if (typeof tool.execute !== 'function') return tool
       return {
         ...tool,
         async execute(args, exec) {
-          if (!current() || (mode === 'loaded' && !room.selected.get(rec.key)?.names.has(tool.name)))
-            return { ok: false, message: '当前回合已改变，请重新加载工具。' }
+          if (options?.current?.() === false)
+            return { ok: false, message: '当前回合已失效，请勿继续执行。' }
           const live = read(rec).find(e => e.tool.name === tool.name)
-          if (!live || deferred(live) !== (mode !== 'resident')) return { ok: false, message: '工具已不可用。' }
-          if (mode === 'direct') {
-            const error = invalidArgument(live.tool, args)
-            if (error) return { ok: false, message: error + '，请用 ' + loaderName + ' 加载 ' + rec.key + ' 查看用法。' }
-          }
-          const result = await live.tool.execute(args, exec)
-          if (mode === 'loaded' && current() && result?.ok !== false && room.selected.get(rec.key)?.rec === rec)
-            touch(room, rec)
-          return result
+          if (!live) return { ok: false, message: '当前发言人权限不足或该工具暂不可用。' }
+          return await live.tool.execute(args, exec)
         },
       }
     }

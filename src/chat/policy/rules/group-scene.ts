@@ -117,7 +117,7 @@ function settleQuiet(room: Room, now: number) {
 }
 
 function quietPeriod(room: Room, uid: string, position: number, engaged: boolean) {
-  const fallback = position > 1 ? 3500 : engaged ? 8500 : 5000
+  const fallback = position > 1 ? 300 : engaged ? 500 : 350
   const group = room.trials.filter((trial) => trial.position === position)
   const person = group.filter((trial) => trial.uid === uid)
   const trials = person.length >= 4 ? person : group.length >= 12 ? group : []
@@ -125,8 +125,8 @@ function quietPeriod(room: Room, uid: string, position: number, engaged: boolean
   const gaps = trials
     .flatMap((trial) => (trial.gap === null ? [] : [trial.gap]))
     .sort((a, b) => a - b)
-  if (gaps.length / trials.length < 0.25) return position === 1 ? 5000 : 3000
-  return Math.min(15_000, Math.max(3500, gaps[Math.floor((gaps.length - 1) * 0.8)] + 1000))
+  if (gaps.length / trials.length < 0.25) return position === 1 ? 350 : 250
+  return Math.min(1000, Math.max(250, gaps[Math.floor((gaps.length - 1) * 0.8)] + 200))
 }
 
 function pushRow(room: Room, row: SceneRow) {

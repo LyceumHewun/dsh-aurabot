@@ -61,6 +61,19 @@ export async function withSessionOwner<T>(
   }
 }
 
+export function withSessionOwnerSync<T>(
+  sessionId: string,
+  owner: () => boolean,
+  run: () => T,
+): T {
+  const current = { sessionId, owner, active: true }
+  try {
+    return scope.run(current, run)
+  } finally {
+    current.active = false
+  }
+}
+
 export function createDialogue(options: Options): Dialogue {
   return {
     async respond(session, prompt, active, extras = () => [], beforeTool) {

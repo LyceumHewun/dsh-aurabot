@@ -195,8 +195,7 @@ export function createSessionBindings({
       try {
         const names = hooks?.deniedTools?.() || []
         if (chat.kind === 'system') return names
-        const rank = authorityFor(sid, chat)
-        if (level === 'chat' || !permits(getConfig(), rank, 'web')) {
+        if (level === 'chat' || ![1, 2, 3, 4, 5].some((rank) => permits(getConfig(), rank, 'web'))) {
           const known = knownGlobalNames(agent)
           if (!known || known.includes('web_search')) return [...names, 'web_search']
         }
@@ -218,13 +217,11 @@ export function createSessionBindings({
       denied,
       gen,
       account: botSelfId(),
-      senders: [...(turnState.get(sid)?.senders || [])],
     })
     const prev = mounted.get(sid)
 
     const toolRound = turnState.get(sid)?.toolRound
-    if (prev && prev.agent === agent && prev.chatId === chat.chatId && prev.toolsKey === toolsKey &&
-        prev.toolRound === toolRound)
+    if (prev && prev.agent === agent && prev.chatId === chat.chatId && prev.toolsKey === toolsKey)
       return
     if (prev) unmount(prev)
     const offs = []

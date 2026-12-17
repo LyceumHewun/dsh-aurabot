@@ -14,9 +14,9 @@ import { isOwner } from '../../../../src/chat/policy/rules/access.ts'
 
 type PrivateMessage = { row: PromptMessageRow; body: Element[]; quote?: string }
 
-const SUPPLEMENT_MS = 1500
-const RETYPE_MS = 2000
-const MAX_SUPPLEMENT_MS = 10_000
+const SUPPLEMENT_MS = 350
+const RETYPE_MS = 500
+const MAX_SUPPLEMENT_MS = 15_000
 const INTERJECTION_MS = 15_000
 
 function isCorrection(text: string) {
@@ -385,9 +385,9 @@ export function createTurnQueue({
     const explicitEnding =
       /[。！？!?～~了啦吗呢吧呀嘛哦喔哟哈啊的]$/u.test(latest) ||
       /^(好的?|收到|谢谢|明白|可以|没错|嗯嗯?)$/u.test(latest)
-    const incomplete = received + 15_000
+    const incomplete = received + 1200
     const fragmentRun = shortRun >= 3 && !explicitEnding
-    const quietUntil = received + 5000
+    const quietUntil = received + 400
 
     const awaitingCaption = extra.forwardCaption !== undefined && !latest
     const state = { text, shortRun, readyAt: latest ? quietUntil : received }

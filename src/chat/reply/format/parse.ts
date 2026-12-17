@@ -331,6 +331,6 @@ export function bubbleDelay(next = '', rand = Math.random) {
     next = ''
   }
   const len = String(next || '').length
-  const typing = 350 + len * 110
-  return Math.round(Math.min(4500, Math.max(700, typing)) * (0.8 + rand() * 0.5))
+  const typing = 50 + len * 4
+  return Math.round(Math.min(150, Math.max(50, typing)) * (0.85 + rand() * 0.3))
 }

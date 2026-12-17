@@ -412,15 +412,15 @@ export function createHub({
     buildTools: typeof buildTools === 'function'
       ? (where) => {
           const key = sessionKey(where.sessionId)
-          const turn = turnState.get(key)?.toolRound
-          return buildTools(turnContext(where), turn ? {
+          const turn = turnState.get(key)?.toolRound ?? Symbol()
+          return buildTools(turnContext(where), {
             turn,
-            current: () => !isDisposed() && turnState.get(key)?.toolRound === turn &&
+            current: () => !isDisposed() &&
               !turnState.get(key)?.turnToken?.superseded &&
               !turnState.get(key)?.turnToken?.blocked &&
               !turnState.get(key)?.turnToken?.toolsBlocked,
             refresh: () => refreshChatTools(key),
-          } : undefined)
+          })
         }
       : buildTools,
     hooks: turnHooks,

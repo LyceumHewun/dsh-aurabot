@@ -465,7 +465,7 @@ export function createDeliver(deps: DeliverDeps) {
             next &&
             (next.kind === 'text' || next.kind === 'image' || next.kind === 'sticker')
           )
-            await pause(1200)
+            await pause(100)
         } else if (it.kind === 'sticker') await sendSticker(chatId, it.value, replyId)
         else if (it.kind === 'file') {
           try {
