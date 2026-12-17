@@ -46,14 +46,82 @@ export function modelProxy(
   }
 }
 
+export const EPHEMERAL_EPOCH_TURNS = 8
+const TRANSIENT_PREFIXES = [
+  '【本轮附注（系统提供，不是对方说的话）】',
+  '【同一机器人实例、同一聊天的对话资料',
+  '【这个聊天刚才发生的事，只是记录，不用逐条回应】',
+]
+
+function isTransientPreamble(block: any) {
+  return (
+    block?.type === 'text' &&
+    typeof block.text === 'string' &&
+    TRANSIENT_PREFIXES.some((prefix) => block.text.startsWith(prefix))
+  )
+}
+
+export function createEpochDedup(epochTurns = EPHEMERAL_EPOCH_TURNS) {
+  const state = new Map<string, { turn: number; sig: string; epoch: number }>()
+  return {
+    accept(key: string, text: string): string {
+      const prev = state.get(key)
+      const turn = (prev?.turn ?? 0) + 1
+      const epoch = Math.floor((turn - 1) / epochTurns)
+      if (!text) {
+        state.set(key, { turn, sig: prev?.sig ?? '', epoch: prev?.epoch ?? -1 })
+        if (state.size > 512) state.delete(state.keys().next().value)
+        return ''
+      }
+      if (prev && prev.epoch === epoch && prev.sig === text) {
+        prev.turn = turn
+        return ''
+      }
+      state.set(key, { turn, sig: text, epoch })
+      if (state.size > 512) state.delete(state.keys().next().value)
+      return text
+    },
+    clear() {
+      state.clear()
+    },
+  }
+}
+
+export function pruneCompletedEpochEphemeral(
+  messages: readonly any[],
+  epochTurns = EPHEMERAL_EPOCH_TURNS,
+) {
+  const turns: number[] = []
+  for (let i = 0; i < messages.length; i++) {
+    const m = messages[i]
+    if (m?.role === 'user' && m?.source?.kind === 'aurabot') turns.push(i)
+  }
+  const completed = Math.floor((turns.length - 1) / epochTurns) * epochTurns
+  if (completed <= 0) return messages
+  const cutoff = new Set(turns.slice(0, completed))
+  let changed = false
+  const next = messages.map((m, i) => {
+    if (!cutoff.has(i) || !Array.isArray(m.content)) return m
+    const filtered = m.content.filter((block) => !isTransientPreamble(block))
+    if (filtered.length === m.content.length || filtered.length === 0) return m
+    changed = true
+    return Object.freeze({ ...m, content: Object.freeze(filtered) })
+  })
+  return changed ? Object.freeze(next) : messages
+}
+
 function modelRequest(options) {
   if (Array.isArray(options.messages)) {
     const snapshot = (m) =>
       m.role === 'user' && m.source?.kind === 'runtime-context' && m.source.form === 'snapshot'
     const last = options.messages.findLastIndex(snapshot)
-    if (last > 0 && options.messages.some((m, i) => i < last && snapshot(m))) {
-      const messages = options.messages.filter((m, i) => i >= last || !snapshot(m))
-      options = Object.freeze({ ...options, messages: Object.freeze(messages) })
+    let messages = options.messages
+    if (last > 0 && messages.some((m, i) => i < last && snapshot(m))) {
+      messages = messages.filter((m, i) => i >= last || !snapshot(m))
+    }
+    const pruned = pruneCompletedEpochEphemeral(messages)
+    if (pruned !== options.messages) {
+      options = Object.freeze({ ...options, messages: Object.freeze(pruned) })
     }
   }
   const hidden = new Set<string>()

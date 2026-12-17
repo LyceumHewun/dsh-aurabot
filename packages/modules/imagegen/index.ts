@@ -1,4 +1,5 @@
 import { installImageService } from './service.ts'
+import { targetOfRoom } from '../../../src/core/bot/room.ts'
 import { readFileSync } from 'node:fs'
 import {
   createImageGen,
@@ -171,8 +172,20 @@ export function apply(ctx, config) {
     return false
   }
 
+  const IMAGEGEN_GUIDE =
+    '画当前人格或与用户的合照时，image 选 self，有对方的照片时将对应消息图片放进 images。局部改图必须实际传入原图，提示词只写改动和「其余保持不变」，不用重新描述画面。新画以请求者指定的人物或作品为准，旁人的图片只是聊天背景，不把其中的人物或外形写进新画。对方要照某张图画或修改它时，优先用目标图旁的 msg 编号；没有编号才用明确指向目标的 quote/last。要改的原图不明确或缺失时，请对方引用它，不能省略参考图生成一张新图来代替。'
+
+  ctx.reminder?.add?.(({ chat, target }) => {
+    const resolved = target ?? targetOfRoom(chat?.chatId)
+    return chat && chat.kind !== 'system' && acceptsImage(resolved) && canDraw()
+      ? IMAGEGEN_GUIDE
+      : ''
+  })
+
   ctx.on?.('prompt', (content, { chat, target }) => {
     if (chat.kind === 'system' || !acceptsImage(target) || !canDraw()) return content
+    if (!Array.isArray(content) || !content.some((block) => block?.type === 'image'))
+      return content
     const recent = (hub.available ? hub.recentMedia(chat.chatId) : []) || []
     const labeled = content.flatMap((block) => {
       if (block.type !== 'image') return [block]
@@ -191,13 +204,7 @@ export function apply(ctx, config) {
           ]
         : [block]
     })
-    return [
-      ...labeled,
-      {
-        type: 'text',
-        text: '画当前人格或与用户的合照时，image 选 self，有对方的照片时将对应消息图片放进 images。局部改图必须实际传入原图，提示词只写改动和「其余保持不变」，不用重新描述画面。新画以请求者指定的人物或作品为准，旁人的图片只是聊天背景，不把其中的人物或外形写进新画。对方要照某张图画或修改它时，优先用目标图旁的 msg 编号；没有编号才用明确指向目标的 quote/last。要改的原图不明确或缺失时，请对方引用它，不能省略参考图生成一张新图来代替。',
-      },
-    ]
+    return labeled
   })
   ctx.toolSummary?.('根据描述生成图片或用已有图片改图，并发送到当前会话。')
   ctx.tool(

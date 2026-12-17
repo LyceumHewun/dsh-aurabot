@@ -1,4 +1,6 @@
 import { createPurposeScheduler } from './scheduler.ts'
+import { targetOfRoom } from '../../../src/core/bot/room.ts'
+import { createEpochDedup } from '../../../src/core/llm/usage/proxy.ts'
 import { assertTarget } from '../../../src/core/pipeline/target.ts'
 import { defineTool, str } from '../../../src/tools/index.ts'
 
@@ -120,7 +122,12 @@ export function apply(ctx, config) {
     },
     ['purpose_plan'],
   )
-  function planNote(where) {
+  const PURPOSE_PLAN_GUIDE =
+    '窗口内自然聊到时可顺带提醒，精确预约除外。用 aura-tool-purpose_plan 更新。明确完成才 complete，仅提及、还没做不算。提醒已实际送达才算提醒过，监督须主人确认完成。主人要求改期用 reschedule，明确取消用 cancel；不确定要不要取消约定提醒时，问是否保留。'
+  const injectedPlans = createEpochDedup()
+  ctx.on('dispose', () => injectedPlans.clear())
+
+  function planRecordsNote(where) {
     const engine = ownerEngine(where)
     if (!engine || purpose.settings(where.target)?.reminderEnabled !== true) return ''
     const now = Date.now()
@@ -135,13 +142,27 @@ export function apply(ctx, config) {
     return '【当前待办，仅作资料】' + JSON.stringify(records.map(r => ({
       ...r, at: new Date(r.at).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }),
       note: r.note.slice(0, 80),
-    }))) + '\n窗口内自然聊到时可顺带提醒，精确预约除外。用 aura-tool-purpose_plan 更新。明确完成才 complete，仅提及、还没做不算。提醒已实际送达才算提醒过，监督须主人确认完成。主人要求改期用 reschedule，明确取消用 cancel；不确定要不要取消约定提醒时，问是否保留。'
+    })))
+  }
+  function planNote(where) {
+    const body = planRecordsNote(where)
+    return body ? body + '\n' + PURPOSE_PLAN_GUIDE : ''
   }
   if (ctx.reminder?.turn) {
+    ctx.reminder.add?.(({ chat, target }) => {
+      if (chat?.kind !== 'private') return ''
+      const resolved = target ?? targetOfRoom(chat?.chatId)
+      return ownerEngine({ chat, target: resolved }) &&
+        purpose.settings(resolved)?.reminderEnabled === true
+        ? PURPOSE_PLAN_GUIDE
+        : ''
+    })
     ctx.on('prompt', (content, info) => {
       if (info?.chat?.kind !== 'private') return content
-      const note = planNote(info)
-      if (note) ctx.reminder.turn(info.chat.chatId, note)
+      const key = String(info.sessionId || info.chat.chatId || '')
+      const note = injectedPlans.accept(key, planRecordsNote(info))
+      if (!note) return content
+      ctx.reminder.turn(info.chat.chatId, note)
       return content
     })
   } else (ctx.reminder?.add ?? ctx.prompt)(planNote)

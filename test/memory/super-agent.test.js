@@ -10,6 +10,7 @@ test('group replies follow the confirmed bot account across personas under each 
     persona = 'fish'
   const cfg = {
     owners: [{ platform, botId, userId: 'admin' }],
+    memory: { sharing: 'groups' },
     group: { ownerBrief: { enabled: true, groups: [] } },
     inboundAccess: { groups: [{ platform, botId, id: 'A' }], privateUsers: [], blockedUsers: [] },
   }

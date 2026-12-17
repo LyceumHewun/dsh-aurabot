@@ -10,6 +10,7 @@ import {
   type BotRef,
 } from '../../../src/core/config/bot-overrides.ts'
 import { parseAffinityTags } from '../../../src/chat/reply/format/affinity-tag.ts'
+import { createEpochDedup } from '../../../src/core/llm/usage/proxy.ts'
 
 import { createSuperAgent } from './super-agent.ts'
 import { roomMemory } from './rooms.ts'
@@ -363,6 +364,8 @@ export async function apply(ctx, config) {
     dislikes: (qq, bot?: BotRef) => storeFor(bot).dislikes(qq),
     contextFor: (chat, sessionId?, bot?: BotRef) =>
       storeFor(bot ?? chat?.chatId ?? chat).contextFor(chat, sessionId),
+    dynamicContextFor: (chat, sessionId?, speakers?: string[], bot?: BotRef) =>
+      storeFor(bot ?? chat?.chatId ?? chat).dynamicContextFor(chat, sessionId, speakers),
     contextVia: (input, bot?: BotRef) =>
       storeFor(bot ?? input?.bot ?? input?.chatId).contextVia(input),
     noteVia: (input, bot?: BotRef) => storeFor(bot ?? input?.bot ?? input?.chatId).noteVia(input),
@@ -456,8 +459,16 @@ export async function apply(ctx, config) {
     },
     { name: 'memory-natural-language' },
   )
+  const dynamicDedup = createEpochDedup()
+  const recallDedup = createEpochDedup()
+  const supervisorDedup = createEpochDedup()
+  ctx.on('dispose', () => {
+    dynamicDedup.clear()
+    recallDedup.clear()
+    supervisorDedup.clear()
+  })
   ;(ctx.reminder?.add ?? ctx.prompt)(({ chat, sessionId }) =>
-    chat.kind === 'system' ? '' : storeFor(chat).contextFor(chat, sessionId),
+    chat.kind === 'system' ? '' : storeFor(chat).contextFor(chat, sessionId, { staticOnly: true }),
   )
   ;(ctx.reminder?.add ?? ctx.prompt)(({ chat }) => {
     if (!chat || chat.kind === 'system' || !memoryConfigFor(chat).enabled) return ''
@@ -483,10 +494,15 @@ export async function apply(ctx, config) {
       if (!info || !info.chat || info.chat.kind === 'system' || !Array.isArray(content))
         return content
       const botMemory = storeFor(info.chat)
+      const dedupKey = String(info.sessionId || info.chat.chatId || '')
+      const dynamic = dynamicDedup.accept(
+        dedupKey,
+        botMemory.dynamicContextFor?.(info.chat, info.sessionId, info.speakers) || '',
+      )
       const hits = botMemory.shouldAutoRecall(info.queryText || '')
         ? await botMemory.vectorHits(info.queryText || '', { respectForget: true })
         : []
-      const hint = await botMemory.recallHintAsync(
+      const rawHint = await botMemory.recallHintAsync(
         info.chat,
         info.queryText || '',
         info.prevText || '',
@@ -496,12 +512,14 @@ export async function apply(ctx, config) {
         true,
         info.quoteIds || [],
       )
-      if (!hint) return content
+      const hint = recallDedup.accept(dedupKey, rawHint)
+      const combined = [dynamic, hint].filter(Boolean).join('\n\n')
+      if (!combined) return content
       if (info.chat.chatId && typeof ctx.reminder?.turn === 'function') {
-        ctx.reminder.turn(info.chat.chatId, hint)
+        ctx.reminder.turn(info.chat.chatId, combined)
         return content
       }
-      return [{ type: 'text', text: hint }, ...content]
+      return [{ type: 'text', text: combined }, ...content]
     } catch (error) {
       return content
     }
@@ -512,7 +530,11 @@ export async function apply(ctx, config) {
     const account = room && ctx.bots?.get(room.botId, room.platform)
     if (!account?.selfId) return content
     const persona = (hub.available && hub.personaOf(info.sessionId)) || personaNow(ctx.root.config)
-    const hint = await supervisor.recall(info.chat.chatId, account.selfId, persona, info.queryText)
+    const rawHint = await supervisor.recall(info.chat.chatId, account.selfId, persona, info.queryText)
+    const hint = supervisorDedup.accept(
+      String(info.sessionId || info.chat.chatId || ''),
+      rawHint,
+    )
     if (!hint) return content
     if (info.chat.chatId && typeof ctx.reminder?.turn === 'function') {
       ctx.reminder.turn(info.chat.chatId, hint)

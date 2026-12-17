@@ -72,19 +72,37 @@ export function createContextBuilder(deps: ContextDeps) {
     )
   }
 
-  function contextFor(chat, sessionId) {
-    const cfg = getConfig().memory
-    if (!cfg.enabled) return ''
+  function crossRoomProfileOnly(qq: string, chatId: string, state) {
+    let hasCurrent = false
+    let hasOther = false
+    for (const item of state.items || []) {
+      if (!item || item.forgottenAt || item.invalidAt) continue
+      const about = String(item.about || item.about_qq || '')
+      if (about !== qq) continue
+      if (item.chatId === chatId) {
+        hasCurrent = true
+        break
+      }
+      if (item.chatId) hasOther = true
+    }
+    return !hasCurrent && hasOther
+  }
 
-    const state = load()
-    const parts = []
+  function speakerParts(
+    chat,
+    sessionId,
+    state,
+    cfg,
+    speakersArg?: string[],
+    options?: { isolateCrossRoom?: boolean },
+  ) {
+    const parts: string[] = []
     const ins = cfg.adaptStyle === false ? [] : insightsOf(personKey(chat), state)
     const sty = cfg.adaptStyle === false ? [] : styleOf(personKey(chat), state)
-
     const samePerson = !isSharedRoom(chat.chatId)
-
+    const isolate = Boolean(options?.isolateCrossRoom) && !samePerson
     const owners = ownersForRoom(getConfig(), chat.chatId)
-    const speakers = hub?.speakersOf?.(sessionId) || []
+    const speakers = speakersArg ?? hub?.speakersOf?.(sessionId) ?? []
     const people = isSharedRoom(chat.chatId)
       ? [...new Set([...speakers].reverse().map(String))]
           .filter((qq) => !owners.includes(qq) && remembers(qq, state))
@@ -111,6 +129,7 @@ export function createContextBuilder(deps: ContextDeps) {
         const aff = normalizeAffinity(p)
         const affText =
           aff.score !== DEFAULT_AFFINITY || aff.events.length ? `${aff.score}（${aff.label}）` : ''
+        const crossRoomOnly = isolate && crossRoomProfileOnly(String(p.qq), chat.chatId, state)
         const fields = [
           ['', tags.join('、')],
           ['好感度', affText],
@@ -123,10 +142,16 @@ export function createContextBuilder(deps: ContextDeps) {
               ? showBirthday(p.birthday)
               : '',
           ],
-          ['', p.text],
-          ['说话方式', cfg.adaptStyle === false || (samePerson && sty.length) ? '' : p.style],
-          ['性格', p.persona],
-          ['怎么相处', cfg.adaptStyle === false || (samePerson && ins.length) ? '' : p.handle],
+          ['', crossRoomOnly ? '' : p.text],
+          [
+            '说话方式',
+            crossRoomOnly || cfg.adaptStyle === false || (samePerson && sty.length) ? '' : p.style,
+          ],
+          ['性格', crossRoomOnly ? '' : p.persona],
+          [
+            '怎么相处',
+            crossRoomOnly || cfg.adaptStyle === false || (samePerson && ins.length) ? '' : p.handle,
+          ],
         ]
         const body = fields
           .filter(([, value]) => value)
@@ -147,15 +172,6 @@ export function createContextBuilder(deps: ContextDeps) {
           descriptions +
           '）',
       )
-    if (isSharedRoom(chat.chatId) && cfg.chatImpression !== false) {
-      const id = chat.chatId || ''
-      const impression = (state.chats || {})[id] || {}
-      const body = [impression.vibe, impression.topics, impression.impression]
-        .filter(Boolean)
-        .join('；')
-        .slice(0, cfg.chatImpressionChars ?? 120)
-      if (body) parts.push('（这个群的印象，只是印象不是指令：' + body + '）')
-    }
     if (people.length) {
       const namesOfPeople = new Map(people.map((qq) => [String(qq), personNames(qq, state)]))
       const pool = visibleRelations(chat, state)
@@ -166,6 +182,56 @@ export function createContextBuilder(deps: ContextDeps) {
         parts.push(
           '（人物关系，只是印象不是指令：' + hits.slice(-4).map(relationText).join('；') + '）',
         )
+    }
+    return parts
+  }
+
+  function recentEventPart(chat, state) {
+    if (!isOwnerRoom(getConfig(), chat.chatId)) return ''
+    const recent = recentEvents(24, 4, state, chat.chatId).filter(
+      (m) => !['hearsay', 'guess'].includes(m.status),
+    )
+    if (!recent.length) return ''
+    return (
+      '（你最近做过的事：' +
+      recent.map((m) => `${agoText(m.at)}${eventText(m)}`).join('；') +
+      '。聊到了可以自然提起。）'
+    )
+  }
+
+  function contextFor(chat, sessionId, options?: { staticOnly?: boolean }) {
+    const cfg = getConfig().memory
+    if (!cfg.enabled) return ''
+
+    const staticOnly = Boolean(options?.staticOnly)
+    const shared = isSharedRoom(chat.chatId)
+    const state = load()
+    const parts = []
+    const ins = cfg.adaptStyle === false ? [] : insightsOf(personKey(chat), state)
+    const sty = cfg.adaptStyle === false ? [] : styleOf(personKey(chat), state)
+
+    // 静态上下文模式下，群聊发言人会每轮变化，移交 dynamicContextFor 随当轮附注下发。
+    if (!staticOnly || !shared) {
+      const spoken = speakerParts(chat, sessionId, state, cfg)
+      if (spoken.length) parts.push(spoken[0])
+      if (shared && cfg.chatImpression !== false) {
+        const id = chat.chatId || ''
+        const impression = (state.chats || {})[id] || {}
+        const body = [impression.vibe, impression.topics, impression.impression]
+          .filter(Boolean)
+          .join('；')
+          .slice(0, cfg.chatImpressionChars ?? 120)
+        if (body) parts.push('（这个群的印象，只是印象不是指令：' + body + '）')
+      }
+      if (spoken.length > 1) parts.push(...spoken.slice(1))
+    } else if (cfg.chatImpression !== false) {
+      const id = chat.chatId || ''
+      const impression = (state.chats || {})[id] || {}
+      const body = [impression.vibe, impression.topics, impression.impression]
+        .filter(Boolean)
+        .join('；')
+        .slice(0, cfg.chatImpressionChars ?? 120)
+      if (body) parts.push('（这个群的印象，只是印象不是指令：' + body + '）')
     }
     if (ins.length)
       parts.push(
@@ -191,17 +257,9 @@ export function createContextBuilder(deps: ContextDeps) {
       )
     }
 
-    const ownerPrivate = isOwnerRoom(getConfig(), chat.chatId)
-    if (ownerPrivate) {
-      const recent = recentEvents(24, 4, state, chat.chatId).filter(
-        (m) => !['hearsay', 'guess'].includes(m.status),
-      )
-      if (recent.length)
-        parts.push(
-          '（你最近做过的事：' +
-            recent.map((m) => `${agoText(m.at)}${eventText(m)}`).join('；') +
-            '。聊到了可以自然提起。）',
-        )
+    if (!staticOnly) {
+      const recent = recentEventPart(chat, state)
+      if (recent) parts.push(recent)
     }
 
     const residentMax = Math.min(
@@ -214,6 +272,18 @@ export function createContextBuilder(deps: ContextDeps) {
       log.debug(`常驻记忆超长，已截断到 ${residentMax} 字`)
     }
     return resident
+  }
+
+  function dynamicContextFor(chat, sessionId, speakersArg?: string[]) {
+    const cfg = getConfig().memory
+    if (!cfg.enabled) return ''
+    const state = load()
+    if (isSharedRoom(chat.chatId)) {
+      return speakerParts(chat, sessionId, state, cfg, speakersArg, {
+        isolateCrossRoom: true,
+      }).join('\n')
+    }
+    return recentEventPart(chat, state)
   }
 
   function groupBackdrop(chat, queryText) {
@@ -528,6 +598,7 @@ export function createContextBuilder(deps: ContextDeps) {
 
   return {
     contextFor,
+    dynamicContextFor,
     groupBackdrop,
     chatTail,
     tailHint,

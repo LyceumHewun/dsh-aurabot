@@ -26,7 +26,9 @@ export function authorizedGroup(
 }
 
 export function sharingMode(cfg: SharingPolicy) {
-  return cfg.memory?.sharing ?? (cfg.group?.ownerBrief?.enabled === false ? 'off' : 'groups')
+  if (cfg.memory?.sharing) return cfg.memory.sharing
+  if (cfg.group?.ownerBrief?.enabled === true) return 'owner'
+  return 'off'
 }
 
 export function receivesGroupMemory(cfg: SharingPolicy, chatId: string) {

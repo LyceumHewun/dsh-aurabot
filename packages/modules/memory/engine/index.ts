@@ -1060,6 +1060,7 @@ export function createMemoryStore({
 
   const {
     contextFor,
+    dynamicContextFor,
     groupBackdrop,
     chatTail,
     tailHint,
@@ -1535,6 +1536,7 @@ export function createMemoryStore({
     recall,
     recallAsync,
     contextFor,
+    dynamicContextFor,
     consolidate,
     organizeMemory: consolidation.organizeMemory,
     catchUp: consolidation.catchUp,

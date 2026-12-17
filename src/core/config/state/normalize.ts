@@ -544,12 +544,13 @@ export function normalize(raw: RawConfig | null | undefined): AurabotConfig {
   c.memory.preferPersonal = bool(c.memory.preferPersonal, true)
   for (const k of ['instantCommands', 'groupMemory', 'searchRrf'])
     c.memory[k] = bool(c.memory[k], true)
+  const rawOwnerBrief = isObj(raw?.group) && isObj(raw.group.ownerBrief) ? raw.group.ownerBrief : undefined
   c.memory.sharing =
     rawMemory.sharing === 'off' || rawMemory.sharing === 'owner' || rawMemory.sharing === 'groups'
       ? rawMemory.sharing
-      : g.ownerBrief.enabled === false
-        ? 'off'
-        : 'groups'
+      : rawOwnerBrief?.enabled === true
+        ? 'owner'
+        : DEFAULTS.memory.sharing
   c.memory.sharedGroups = channelIdList(rawMemory.sharedGroups ?? g.ownerBrief.groups)
   c.memory.sharedLines = num(rawMemory.sharedLines ?? g.ownerBrief.lines, 24, 1, 30)
   c.memory.crossContext = bool(c.memory.crossContext, false)
